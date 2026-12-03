@@ -4,12 +4,7 @@ Options -Indexes
   Require all denied
 </FilesMatch>
 
-<DirectoryMatch "/(config|database|docs|includes|logs|storage|tests|screenshot)(/|$)">
-  Require all denied
-</DirectoryMatch>
-
 RewriteEngine On
-RewriteCond %{REQUEST_URI} !^/uploads/ [NC]
 RewriteCond %{REQUEST_URI} /(config|database|docs|includes|logs|storage|tests|screenshot)(/|$) [NC]
 RewriteRule ^ - [F,L]
 

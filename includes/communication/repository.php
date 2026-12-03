@@ -133,9 +133,9 @@ class CommRepository
     {
         $stmt = $this->db->prepare(
             'INSERT INTO comm_contacts (account_id, platform, external_id, name, phone) VALUES (?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE
-                name = COALESCE(VALUES(name), name),
-                phone = COALESCE(VALUES(phone), phone)'
+             ON CONFLICT (account_id, external_id) DO UPDATE SET
+                name = COALESCE(EXCLUDED.name, comm_contacts.name),
+                phone = COALESCE(EXCLUDED.phone, comm_contacts.phone)'
         );
         $stmt->execute([$account['id'], $account['platform'], $externalId, $name ?: null, $phone ?: null]);
         $find = $this->db->prepare('SELECT * FROM comm_contacts WHERE account_id = ? AND external_id = ?');

@@ -112,12 +112,12 @@ if ($action === 'save_profile') {
              short_term_goals, long_term_goals, currency, updated_by)
          VALUES (1, :business_type, :location, :offerings, :target_customers, :investment_budget, :challenges,
                  :short_term_goals, :long_term_goals, :currency, :updated_by)
-         ON DUPLICATE KEY UPDATE
-            business_type = VALUES(business_type), location = VALUES(location), offerings = VALUES(offerings),
-            target_customers = VALUES(target_customers), investment_budget = VALUES(investment_budget),
-            challenges = VALUES(challenges), short_term_goals = VALUES(short_term_goals),
-            long_term_goals = VALUES(long_term_goals), currency = VALUES(currency),
-            updated_by = VALUES(updated_by)'
+         ON CONFLICT (id) DO UPDATE SET
+            business_type = EXCLUDED.business_type, location = EXCLUDED.location, offerings = EXCLUDED.offerings,
+            target_customers = EXCLUDED.target_customers, investment_budget = EXCLUDED.investment_budget,
+            challenges = EXCLUDED.challenges, short_term_goals = EXCLUDED.short_term_goals,
+            long_term_goals = EXCLUDED.long_term_goals, currency = EXCLUDED.currency,
+            updated_by = EXCLUDED.updated_by'
     );
     $stmt->execute($saved + [
         'investment_budget' => $budgetInput === '' ? null : (float)$budgetInput,

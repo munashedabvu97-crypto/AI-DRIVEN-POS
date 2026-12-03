@@ -212,7 +212,7 @@ function commSaveSetting(string $key, ?string $value, ?int $userId): void
 {
     $stmt = commDb()->prepare(
         'INSERT INTO comm_settings (setting_key, setting_value, updated_by) VALUES (?, ?, ?)
-         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_by = VALUES(updated_by)'
+         ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_by = EXCLUDED.updated_by'
     );
     $stmt->execute([$key, $value, $userId]);
     $GLOBALS['__comm_settings_cache'] = null; // re-read on next commSetting()
