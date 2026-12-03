@@ -44,6 +44,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                         $_SESSION['user_id']  = $user['id'];
                         $_SESSION['username'] = $user['username'];
                         $_SESSION['role']     = $user['role'];
+                        $_SESSION['account_checked_at'] = time();
                         $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
                         $rateLimiter->resetLimit('login');
 
