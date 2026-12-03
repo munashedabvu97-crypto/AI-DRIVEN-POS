@@ -20,6 +20,7 @@ $is_admin = $role === 'admin';
 $can_operate = in_array($role, ['admin', 'manager'], true); // sales, invoices, stock, products, adviser, reservations
 
 // ── Figures (all from database records; see includes/dashboard_data.php) ──
+dashEnsureInvoiceTables($conn);
 $clock = dashClock($conn);
 $today = $clock['today'];
 $inv = dashInventory($conn);

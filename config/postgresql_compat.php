@@ -98,6 +98,10 @@ class PostgreSQLPDO extends PDO
         $sql = preg_replace('/\bCONVERT\s*\(([^,]+?)\s+USING\s+utf8mb4\)/i', '$1', $sql);
         $sql = preg_replace('/\s+COLLATE\s+[A-Za-z0-9_]+/i', '', $sql);
 
+        if (preg_match('/^\s*CREATE\s+TABLE\b/i', $sql)) {
+            $sql = $this->translateCreateTable($sql);
+        }
+
         $sql = preg_replace('/\bINT\s+AUTO_INCREMENT\b/i', 'BIGSERIAL', $sql);
         $sql = preg_replace('/\bTINYINT\s*\(\s*1\s*\)/i', 'SMALLINT', $sql);
         $sql = preg_replace('/\bTINYINT\b/i', 'SMALLINT', $sql);
@@ -109,6 +113,32 @@ class PostgreSQLPDO extends PDO
         $sql = $this->rewriteBooleanSums($sql);
 
         return trim($sql);
+    }
+
+    /**
+     * MySQL-only parts of CREATE TABLE that PostgreSQL rejects (which made the whole statement
+     * fail, so the table was never created):
+     *   INDEX/KEY name (cols)        -> dropped (an index is an optimisation, not a constraint)
+     *   UNIQUE KEY/INDEX name (cols) -> UNIQUE (cols)
+     *   INT(11), UNSIGNED, AUTO_INCREMENT variants -> PostgreSQL types
+     */
+    private function translateCreateTable(string $sql): string
+    {
+        // column lists may hold MySQL prefix lengths such as name(191); PostgreSQL has none
+        $cols = '\(((?:[^()]|\(\d+\))*)\)';
+        $sql = preg_replace_callback('/,\s*UNIQUE\s+(?:KEY|INDEX)\s+"?\w+"?\s*' . $cols . '/i',
+            fn($m) => ', UNIQUE (' . preg_replace('/\s*\(\d+\)/', '', $m[1]) . ')', $sql);
+        $sql = preg_replace('/,\s*(?:FULLTEXT\s+|SPATIAL\s+)?(?:KEY|INDEX)\s+"?\w+"?\s*' . $cols . '/i', '', $sql);
+        $sql = preg_replace('/\b(BIGINT|INT|INTEGER|SMALLINT|MEDIUMINT)\s*\(\s*\d+\s*\)/i', '$1', $sql);
+        $sql = preg_replace('/\bMEDIUMINT\b/i', 'INTEGER', $sql);
+        $sql = preg_replace('/\s+UNSIGNED\b/i', '', $sql);
+        $sql = preg_replace('/\b(?:INT|INTEGER)\s+NOT\s+NULL\s+AUTO_INCREMENT\b/i', 'BIGSERIAL', $sql);
+        $sql = preg_replace('/\bBIGINT\s+(?:NOT\s+NULL\s+)?AUTO_INCREMENT\b/i', 'BIGSERIAL', $sql);
+        $sql = preg_replace('/\bINTEGER\s+AUTO_INCREMENT\b/i', 'BIGSERIAL', $sql);
+        $sql = preg_replace('/\b(MEDIUMTEXT|LONGTEXT|TINYTEXT)\b/i', 'TEXT', $sql);
+        $sql = preg_replace('/\bDOUBLE\b(?!\s+PRECISION)/i', 'DOUBLE PRECISION', $sql);
+        $sql = preg_replace('/\s+COMMENT\s+\'(?:[^\']|\'\')*\'/i', '', $sql);
+        return $sql;
     }
 
     /**
