@@ -1,0 +1,12 @@
+.git
+.vscode
+.env
+.env.*
+logs/*
+*.log
+storage/communication/*
+storage/catalogue_cache/*
+uploads/*
+screenshot
+docs
+tests

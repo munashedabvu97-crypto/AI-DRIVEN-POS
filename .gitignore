@@ -1,0 +1,11 @@
+config/database.php
+config/communication.local.php
+.env
+.env.*
+!.env.example
+logs/*.log
+storage/communication/**/*
+storage/catalogue_cache/**/*
+uploads/*
+!.gitkeep
+.vscode/

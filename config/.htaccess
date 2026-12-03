@@ -1,0 +1,2 @@
+# Configuration files are only included by PHP; never serve them directly.
+Require all denied
