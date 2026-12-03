@@ -13,14 +13,33 @@
  * matches the shop's local day even though PHP itself runs on UTC.
  */
 
-/** One row per sale: source, id, created_at, amount. */
-const DASH_SALES_SQL = "(
-    SELECT CONVERT('invoice' USING utf8mb4) COLLATE utf8mb4_general_ci AS source, i.id, i.created_at, i.total_amount AS amount, CONVERT(i.payment_status USING utf8mb4) COLLATE utf8mb4_general_ci AS status, CONVERT(i.customer_name USING utf8mb4) COLLATE utf8mb4_general_ci AS customer_name
+/** True when connected to PostgreSQL (Neon) rather than MySQL/MariaDB. */
+function dashIsPg(PDO $db): bool
+{
+    return $db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql';
+}
+
+/**
+ * Wrap a text expression so UNIONs across MySQL tables with different collations work.
+ * PostgreSQL has no such problem, so the expression is returned unchanged there.
+ */
+function dashText(PDO $db, string $expr): string
+{
+    return dashIsPg($db) ? $expr : "CONVERT($expr USING utf8mb4) COLLATE utf8mb4_general_ci";
+}
+
+/** One row per sale: source, id, created_at, amount, status, customer_name. */
+function dashSalesSql(PDO $db): string
+{
+    $t = static fn(string $x) => dashText($db, $x);
+    return "(
+    SELECT " . $t("'invoice'") . " AS source, i.id, i.created_at, i.total_amount AS amount, " . $t('i.payment_status') . " AS status, " . $t('i.customer_name') . " AS customer_name
     FROM invoices i WHERE i.payment_status <> 'cancelled'
     UNION ALL
-    SELECT CONVERT('till' USING utf8mb4) COLLATE utf8mb4_general_ci, s.id, s.created_at, s.total_price, CONVERT('paid' USING utf8mb4) COLLATE utf8mb4_general_ci, CONVERT(s.customer_name USING utf8mb4) COLLATE utf8mb4_general_ci
+    SELECT " . $t("'till'") . ", s.id, s.created_at, s.total_price, " . $t("'paid'") . ", " . $t('s.customer_name') . "
     FROM sales s
 ) AS all_sales";
+}
 
 function dashTableExists(PDO $db, string $table): bool
 {
@@ -70,32 +89,39 @@ function dashInventory(PDO $db): array
 
 function dashSales(PDO $db, string $today): array
 {
+    // Date arithmetic is done in PHP so the SQL is the same on MySQL and PostgreSQL.
+    $base = new DateTimeImmutable($today);
+    $yesterdayDate = $base->modify('-1 day')->format('Y-m-d');
+    $weekStart = $base->modify('-6 days')->format('Y-m-d');
+    $tomorrow = $base->modify('+1 day')->format('Y-m-d');
+    $salesSql = dashSalesSql($db);
+
     $stmt = $db->prepare(
         "SELECT
-            COALESCE(SUM(CASE WHEN DATE(created_at) = ? THEN amount END), 0) AS today,
-            COALESCE(SUM(CASE WHEN DATE(created_at) = ? - INTERVAL 1 DAY THEN amount END), 0) AS yesterday,
-            COALESCE(SUM(DATE(created_at) = ?), 0) AS today_count,
-            COALESCE(SUM(DATE(created_at) = ? AND source = 'invoice'), 0) AS today_invoices,
-            COALESCE(SUM(DATE(created_at) = ? AND source = 'till'), 0) AS today_till,
-            COALESCE(SUM(CASE WHEN DATE(created_at) = ? AND status IN ('pending','partial') THEN amount END), 0) AS today_unpaid
-         FROM " . DASH_SALES_SQL
+            COALESCE(SUM(CASE WHEN CAST(created_at AS DATE) = ? THEN amount END), 0) AS today,
+            COALESCE(SUM(CASE WHEN CAST(created_at AS DATE) = ? THEN amount END), 0) AS yesterday,
+            COALESCE(SUM(CASE WHEN CAST(created_at AS DATE) = ? THEN 1 ELSE 0 END), 0) AS today_count,
+            COALESCE(SUM(CASE WHEN CAST(created_at AS DATE) = ? AND source = 'invoice' THEN 1 ELSE 0 END), 0) AS today_invoices,
+            COALESCE(SUM(CASE WHEN CAST(created_at AS DATE) = ? AND source = 'till' THEN 1 ELSE 0 END), 0) AS today_till,
+            COALESCE(SUM(CASE WHEN CAST(created_at AS DATE) = ? AND status IN ('pending','partial') THEN amount END), 0) AS today_unpaid
+         FROM " . $salesSql
     );
-    $stmt->execute([$today, $today, $today, $today, $today, $today]);
+    $stmt->execute([$today, $yesterdayDate, $today, $today, $today, $today]);
     $r = $stmt->fetch(PDO::FETCH_ASSOC);
 
     // Last 7 days (labels built from the database date, not PHP's UTC clock)
     $days = [];
-    $base = new DateTimeImmutable($today);
     for ($i = 6; $i >= 0; $i--) {
         $d = $base->modify("-$i days");
         $days[$d->format('Y-m-d')] = ['date' => $d->format('Y-m-d'), 'label' => $d->format('D j'), 'total' => 0.0];
     }
-    $w = $db->prepare("SELECT DATE(created_at) AS d, SUM(amount) AS total FROM " . DASH_SALES_SQL . "
-                       WHERE created_at >= ? - INTERVAL 6 DAY AND created_at < ? + INTERVAL 1 DAY GROUP BY DATE(created_at)");
-    $w->execute([$today, $today]);
+    $w = $db->prepare("SELECT CAST(created_at AS DATE) AS d, SUM(amount) AS total FROM " . $salesSql . "
+                       WHERE created_at >= ? AND created_at < ? GROUP BY CAST(created_at AS DATE)");
+    $w->execute([$weekStart, $tomorrow]);
     foreach ($w->fetchAll(PDO::FETCH_ASSOC) as $row) {
-        if (isset($days[$row['d']])) {
-            $days[$row['d']]['total'] = (float)$row['total'];
+        $key = substr((string)$row['d'], 0, 10);
+        if (isset($days[$key])) {
+            $days[$key]['total'] = (float)$row['total'];
         }
     }
 
@@ -129,7 +155,7 @@ function dashMonthly(PDO $db, string $today): array
         $months[$m->format('Y-m')] = ['month' => $m->format('M Y'), 'total' => 0.0, 'profit' => 0.0];
     }
 
-    $rev = $db->prepare("SELECT DATE_FORMAT(created_at, '%Y-%m') AS ym, SUM(amount) AS total FROM " . DASH_SALES_SQL . "
+    $rev = $db->prepare("SELECT DATE_FORMAT(created_at, '%Y-%m') AS ym, SUM(amount) AS total FROM " . dashSalesSql($db) . "
                          WHERE created_at >= ? GROUP BY ym");
     $rev->execute([$start]);
     foreach ($rev->fetchAll(PDO::FETCH_ASSOC) as $row) {
@@ -168,13 +194,14 @@ function dashMonthly(PDO $db, string $today): array
 /** Latest sales from both channels. */
 function dashRecentSales(PDO $db, int $limit = 6): array
 {
+    $t = static fn(string $x) => dashText($db, $x);
     $stmt = $db->prepare(
-        "SELECT CONVERT('invoice' USING utf8mb4) COLLATE utf8mb4_general_ci AS source, i.id, CONVERT(i.invoice_number USING utf8mb4) COLLATE utf8mb4_general_ci AS reference, CONVERT(i.customer_name USING utf8mb4) COLLATE utf8mb4_general_ci AS customer_name, CONVERT(i.payment_status USING utf8mb4) COLLATE utf8mb4_general_ci AS status,
+        "SELECT " . $t("'invoice'") . " AS source, i.id, " . $t('i.invoice_number') . " AS reference, " . $t('i.customer_name') . " AS customer_name, " . $t('i.payment_status') . " AS status,
                 i.total_amount AS amount, i.created_at,
                 (SELECT COALESCE(SUM(quantity), 0) FROM invoice_items WHERE invoice_id = i.id) AS items
          FROM invoices i
          UNION ALL
-         SELECT CONVERT('till' USING utf8mb4) COLLATE utf8mb4_general_ci, s.id, CONVERT(CONCAT('Sale #', s.id) USING utf8mb4) COLLATE utf8mb4_general_ci, CONVERT(s.customer_name USING utf8mb4) COLLATE utf8mb4_general_ci, CONVERT('paid' USING utf8mb4) COLLATE utf8mb4_general_ci, s.total_price, s.created_at,
+         SELECT " . $t("'till'") . ", s.id, " . $t("CONCAT('Sale #', s.id)") . ", " . $t('s.customer_name') . ", " . $t("'paid'") . ", s.total_price, s.created_at,
                 CASE WHEN s.product_id <> 0 THEN s.quantity
                      ELSE (SELECT COALESCE(SUM(quantity), 0) FROM sale_items WHERE sale_id = s.id) END
          FROM sales s
@@ -215,20 +242,21 @@ function dashCategories(PDO $db): array
  */
 function dashRecentActivity(PDO $db, int $limit = 8): array
 {
+    $t = static fn(string $x) => dashText($db, $x);
     $parts = [
-        "SELECT CONVERT('invoice' USING utf8mb4) COLLATE utf8mb4_general_ci AS kind, i.created_at AS at, CONVERT(u.username USING utf8mb4) COLLATE utf8mb4_general_ci AS username, CONVERT(CONCAT('Invoice ', i.invoice_number, ' · ', COALESCE(NULLIF(i.customer_name, ''), 'Walk-in')) USING utf8mb4) COLLATE utf8mb4_general_ci AS text,
-                i.total_amount AS amount, CONVERT(CONCAT('view_invoice.php?id=', i.id) USING utf8mb4) COLLATE utf8mb4_general_ci AS url, CONVERT(i.payment_status USING utf8mb4) COLLATE utf8mb4_general_ci AS extra
+        "SELECT " . $t("'invoice'") . " AS kind, i.created_at AS at, " . $t('u.username') . " AS username, " . $t("CONCAT('Invoice ', i.invoice_number, ' · ', COALESCE(NULLIF(i.customer_name, ''), 'Walk-in'))") . " AS text,
+                i.total_amount AS amount, " . $t("CONCAT('view_invoice.php?id=', i.id)") . " AS url, " . $t('i.payment_status') . " AS extra
          FROM invoices i LEFT JOIN users u ON u.id = i.created_by",
-        "SELECT CONVERT('sale' USING utf8mb4) COLLATE utf8mb4_general_ci, s.created_at, NULL, CONVERT(CONCAT('Till sale #', s.id, ' · ', COALESCE(NULLIF(s.customer_name, ''), 'Walk-in')) USING utf8mb4) COLLATE utf8mb4_general_ci,
-                s.total_price, NULL, CONVERT(s.payment_method USING utf8mb4) COLLATE utf8mb4_general_ci
+        "SELECT " . $t("'sale'") . ", s.created_at, NULL, " . $t("CONCAT('Till sale #', s.id, ' · ', COALESCE(NULLIF(s.customer_name, ''), 'Walk-in'))") . ",
+                s.total_price, NULL, " . $t('s.payment_method') . "
          FROM sales s",
-        "SELECT CONVERT(CONCAT('stock_', l.action) USING utf8mb4) COLLATE utf8mb4_general_ci, l.created_at, CONVERT(u.username USING utf8mb4) COLLATE utf8mb4_general_ci,
-                CONVERT(CONCAT(COALESCE(p.product_name, CONCAT('Product #', l.product_id)), ': ', COALESCE(l.stock_before, '?'), ' → ', COALESCE(l.stock_after, '?'),
-                       CASE WHEN l.notes IS NOT NULL AND l.notes <> '' THEN CONCAT(' (', LEFT(l.notes, 80), ')') ELSE '' END) USING utf8mb4) COLLATE utf8mb4_general_ci,
-                NULL, CONVERT(CONCAT('product_detail.php?id=', l.product_id) USING utf8mb4) COLLATE utf8mb4_general_ci, NULL
+        "SELECT " . $t("CONCAT('stock_', l.action)") . ", l.created_at, " . $t('u.username') . ",
+                " . $t("CONCAT(COALESCE(p.product_name, CONCAT('Product #', l.product_id)), ': ', COALESCE(CAST(l.stock_before AS CHAR(20)), '?'), ' → ', COALESCE(CAST(l.stock_after AS CHAR(20)), '?'),
+                       CASE WHEN l.notes IS NOT NULL AND l.notes <> '' THEN CONCAT(' (', LEFT(l.notes, 80), ')') ELSE '' END)") . ",
+                NULL, " . $t("CONCAT('product_detail.php?id=', l.product_id)") . ", NULL
          FROM inventory_logs l LEFT JOIN products p ON p.id = l.product_id LEFT JOIN users u ON u.id = l.user_id
          WHERE l.notes IS NULL OR (l.notes NOT LIKE 'Invoice: %' AND l.notes NOT LIKE 'Sale #%')",
-        "SELECT CONVERT(a.action USING utf8mb4) COLLATE utf8mb4_general_ci, a.created_at, CONVERT(u.username USING utf8mb4) COLLATE utf8mb4_general_ci, CONVERT(LEFT(a.details, 160) USING utf8mb4) COLLATE utf8mb4_general_ci, NULL, NULL, NULL
+        "SELECT " . $t('a.action') . ", a.created_at, " . $t('u.username') . ", " . $t('LEFT(a.details, 160)') . ", NULL, NULL, NULL
          FROM user_activity_log a LEFT JOIN users u ON u.id = a.user_id
          WHERE a.action LIKE 'product\\_%' OR a.action LIKE 'bulk\\_product%' OR a.action LIKE 'invoice\\_%'
             OR a.action IN ('delete_stock_history', 'bulk_category_delete')",
@@ -287,7 +315,7 @@ function dashSignature(PDO $db): string
 {
     $parts = $db->query(
         "SELECT
-            (SELECT CONCAT(COUNT(*), ':', COALESCE(MAX(id), 0), ':', COALESCE(MAX(updated_at), ''), ':', COALESCE(SUM(total_amount), 0)) FROM invoices),
+            (SELECT CONCAT(COUNT(*), ':', COALESCE(MAX(id), 0), ':', COALESCE(CAST(MAX(updated_at) AS CHAR(30)), ''), ':', COALESCE(SUM(total_amount), 0)) FROM invoices),
             (SELECT CONCAT(COUNT(*), ':', COALESCE(MAX(id), 0), ':', COALESCE(SUM(total_price), 0)) FROM sales),
             (SELECT CONCAT(COUNT(*), ':', COALESCE(SUM(is_active), 0), ':', COALESCE(SUM(stock_quantity), 0), ':', COALESCE(SUM(price * stock_quantity), 0), ':',
                     COALESCE(SUM(reorder_level), 0), ':', COALESCE(SUM(cost_price), 0), ':', COALESCE(SUM(COALESCE(category_id, 0)), 0)) FROM products),
@@ -295,8 +323,8 @@ function dashSignature(PDO $db): string
             (SELECT COALESCE(MAX(id), 0) FROM user_activity_log WHERE action NOT IN ('view_page', 'login', 'logout', 'login_failed'))"
     )->fetch(PDO::FETCH_NUM);
     if (dashTableExists($db, 'comm_conversations')) {
-        $parts[] = $db->query('SELECT CONCAT(COUNT(*), ":", COALESCE(SUM(unread_count), 0), ":", COALESCE(MAX(last_message_at), "")) FROM comm_conversations')->fetchColumn();
-        $parts[] = $db->query("SELECT COALESCE(SUM(status = 'connected'), 0) FROM comm_accounts")->fetchColumn();
+        $parts[] = $db->query("SELECT CONCAT(COUNT(*), ':', COALESCE(SUM(unread_count), 0), ':', COALESCE(CAST(MAX(last_message_at) AS CHAR(30)), '')) FROM comm_conversations")->fetchColumn();
+        $parts[] = $db->query("SELECT COALESCE(SUM(CASE WHEN status = 'connected' THEN 1 ELSE 0 END), 0) FROM comm_accounts")->fetchColumn();
     }
     $parts[] = $db->query('SELECT CURDATE()')->fetchColumn(); // the day rolling over changes "today"
     return substr(hash('sha256', implode('|', $parts)), 0, 20);

@@ -40,8 +40,8 @@ class PostgreSQLPDO extends PDO
             fn($m) => trim($m[1]) . " - INTERVAL '" . $m[2] . ' ' . strtoupper($m[3]) . "'", $sql);
         $sql = preg_replace_callback('/\bDATE_ADD\s*\((.*?),\s*INTERVAL\s+(\d+)\s+(SECOND|MINUTE|HOUR|DAY|WEEK|MONTH|YEAR)\)/is',
             fn($m) => trim($m[1]) . " + INTERVAL '" . $m[2] . ' ' . strtoupper($m[3]) . "'", $sql);
-        $sql = preg_replace('/\bDATE_SUB\s*\(\s*NOW\s*\(\s*\)\s*,\s*INTERVAL\s*\?\s+SECOND\s*\)/i', 'CURRENT_TIMESTAMP - ($1 * INTERVAL \'1 second\')', $sql);
-        $sql = preg_replace('/\bDATE_ADD\s*\(\s*NOW\s*\(\s*\)\s*,\s*INTERVAL\s*\?\s+SECOND\s*\)/i', 'CURRENT_TIMESTAMP + ($1 * INTERVAL \'1 second\')', $sql);
+        $sql = preg_replace('/\bDATE_SUB\s*\(\s*(?:NOW\s*\(\s*\)|CURRENT_TIMESTAMP)\s*,\s*INTERVAL\s*\?\s+SECOND\s*\)/i', 'CURRENT_TIMESTAMP - (CAST(? AS INTEGER) * INTERVAL \'1 second\')', $sql);
+        $sql = preg_replace('/\bDATE_ADD\s*\(\s*(?:NOW\s*\(\s*\)|CURRENT_TIMESTAMP)\s*,\s*INTERVAL\s*\?\s+SECOND\s*\)/i', 'CURRENT_TIMESTAMP + (CAST(? AS INTEGER) * INTERVAL \'1 second\')', $sql);
 
         $sql = preg_replace_callback('/\bDATE_FORMAT\s*\(([^,]+),\s*[\'\"]([^\'\"]*)[\'\"]\)/i', function ($m) {
             $map = [
@@ -91,11 +91,8 @@ class PostgreSQLPDO extends PDO
 
         $sql = preg_replace('/\bLIMIT\s+([0-9]+)\s*,\s*([0-9]+)\b/', 'LIMIT $2 OFFSET $1', $sql);
 
-        $count = 0;
-        $sql = preg_replace_callback('/\?/', function () use (&$count) {
-            $count++;
-            return '$' . $count;
-        }, $sql);
+        // Leave ? placeholders alone: PDO binds them itself on PostgreSQL. Rewriting them to
+        // $1, $2 … hides them from PDO, so the values are never sent and arrive as NULL.
 
         $sql = str_ireplace('DATABASE()', 'current_schema()', $sql);
         $sql = preg_replace('/\bCONVERT\s*\(([^,]+?)\s+USING\s+utf8mb4\)/i', '$1', $sql);
@@ -109,13 +106,67 @@ class PostgreSQLPDO extends PDO
         $sql = preg_replace('/\s+DEFAULT\s+CURRENT_TIMESTAMP\s+ON\s+UPDATE\s+CURRENT_TIMESTAMP/i', ' DEFAULT CURRENT_TIMESTAMP', $sql);
         $sql = preg_replace('/\s+(ENGINE|CHARSET|COLLATE)\s*=?[^;]*$/i', '', $sql);
 
-        $sql = str_replace('SUM(is_active = 1)', 'SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END)', $sql);
-        $sql = str_replace('SUM(is_active = 0)', 'SUM(CASE WHEN is_active = 0 THEN 1 ELSE 0 END)', $sql);
-        $sql = str_replace("SUM(status = 'connected')", "SUM(CASE WHEN status = 'connected' THEN 1 ELSE 0 END)", $sql);
-        $sql = preg_replace('/SUM\((\w+(?:\.\w+)?)\s*=\s*([^\)]+)\)/', 'SUM(CASE WHEN $1 = $2 THEN 1 ELSE 0 END)', $sql);
-        $sql = preg_replace('/SUM\(([^\)]+)\s+AND\s+([^\)]+)\)/', 'SUM(CASE WHEN $1 AND $2 THEN 1 ELSE 0 END)', $sql);
+        $sql = $this->rewriteBooleanSums($sql);
 
         return trim($sql);
+    }
+
+    /**
+     * MySQL lets SUM() count rows with a boolean, e.g. SUM(qty > 0 AND active = 1); PostgreSQL
+     * does not. Wrap only those SUMs in CASE WHEN … THEN 1 ELSE 0 END. Parentheses are matched
+     * properly and SUMs that are already CASE expressions or plain arithmetic are left untouched.
+     */
+    private function rewriteBooleanSums(string $sql): string
+    {
+        $out = '';
+        $pos = 0;
+        $len = strlen($sql);
+        while (preg_match('/\bSUM\s*\(/i', $sql, $m, PREG_OFFSET_CAPTURE, $pos)) {
+            $start = $m[0][1];
+            $open = $start + strlen($m[0][0]); // first char inside the parenthesis
+            // find the matching closing parenthesis, skipping string literals
+            $depth = 1;
+            $i = $open;
+            $inStr = false;
+            for (; $i < $len; $i++) {
+                $c = $sql[$i];
+                if ($inStr) {
+                    if ($c === "'") {
+                        if ($i + 1 < $len && $sql[$i + 1] === "'") { $i++; } else { $inStr = false; }
+                    }
+                    continue;
+                }
+                if ($c === "'") { $inStr = true; continue; }
+                if ($c === '(') { $depth++; }
+                elseif ($c === ')') { if (--$depth === 0) { break; } }
+            }
+            if ($depth !== 0) {
+                break; // unbalanced: leave the rest as is
+            }
+            $inner = substr($sql, $open, $i - $open);
+            $inner = $this->rewriteBooleanSums($inner); // nested SUMs
+            if ($this->isBooleanExpression($inner)) {
+                $inner = 'CASE WHEN ' . trim($inner) . ' THEN 1 ELSE 0 END';
+            }
+            $out .= substr($sql, $pos, $start - $pos) . 'SUM(' . $inner . ')';
+            $pos = $i + 1;
+        }
+        return $out . substr($sql, $pos);
+    }
+
+    /** True when an expression has a comparison or AND/OR/NOT/IN/IS/LIKE at its top level. */
+    private function isBooleanExpression(string $expr): bool
+    {
+        $expr = trim($expr);
+        if ($expr === '' || preg_match('/^(CASE|DISTINCT)\b/i', $expr)) {
+            return false;
+        }
+        // blank out string literals and anything inside parentheses, keep only the top level
+        $flat = preg_replace("/'(?:[^']|'')*'/", "''", $expr);
+        do {
+            $flat = preg_replace('/\([^()]*\)/', ' ', $flat, -1, $n);
+        } while ($n > 0);
+        return (bool)preg_match('/(<>|!=|<=|>=|=|<|>)|\b(AND|OR|NOT|IN|IS|LIKE|BETWEEN)\b/i', $flat);
     }
 
     public function lastInsertId(?string $name = null): string|false
