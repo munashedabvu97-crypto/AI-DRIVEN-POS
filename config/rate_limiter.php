@@ -8,6 +8,9 @@ class RateLimiter {
     }
     
     private function createTable() {
+        if ($this->db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql') {
+            return;
+        }
         try {
             $this->db->exec("CREATE TABLE IF NOT EXISTS rate_limits (
                 id SERIAL PRIMARY KEY,
@@ -25,6 +28,10 @@ class RateLimiter {
     }
     
     public function checkLimit($action, $maxAttempts = 5, $timeWindow = 300) {
+        if ($this->db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql') {
+            return true;
+        }
+
         $ip = $this->getClientIP();
         
         // Clean old records
@@ -68,6 +75,9 @@ class RateLimiter {
     }
     
     public function resetLimit($action) {
+        if ($this->db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql') {
+            return;
+        }
         $ip = $this->getClientIP();
         $stmt = $this->db->prepare("DELETE FROM rate_limits WHERE ip_address = ? AND action = ?");
         $stmt->execute([$ip, $action]);
