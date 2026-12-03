@@ -1,0 +1,92 @@
+<?php
+require_once __DIR__ . '/postgresql_compat.php';
+
+class Database {
+    private $host = "localhost";
+    private $port = "3306";
+    private $db_name = "inventory_db";
+    private $username = "root";
+    private $password = "";
+    public $conn;
+
+    public function getConnection() {
+        $this->conn = null;
+
+        try {
+            $host = getenv("DB_HOST") ?: $this->host;
+            $port = getenv("DB_PORT") ?: $this->port;
+            $db_name = getenv("DB_NAME") ?: $this->db_name;
+            $username = getenv("DB_USER") ?: $this->username;
+            $password = getenv("DB_PASSWORD");
+            if ($password === false) {
+                $password = $this->password;
+            }
+
+            $databaseUrl = getenv("DATABASE_URL");
+            $databaseDriver = strtolower((string)(getenv("DB_DRIVER") ?: ''));
+
+            if ($databaseUrl && ($databaseDriver === '' || $databaseDriver === 'postgres' || $databaseDriver === 'postgresql')) {
+                $url = parse_url($databaseUrl);
+                $pgHost = $url['host'] ?? '';
+                $pgPort = $url['port'] ?? 5432;
+                $pgDatabase = isset($url['path']) ? ltrim($url['path'], '/') : 'neondb';
+                $pgUser = isset($url['user']) ? rawurldecode($url['user']) : '';
+                $pgPassword = isset($url['pass']) ? rawurldecode($url['pass']) : '';
+                parse_str($url['query'] ?? '', $pgOptions);
+                $sslMode = $pgOptions['sslmode'] ?? 'require';
+
+                $this->conn = new PostgreSQLPDO(
+                    "pgsql:host=" . $pgHost . ";port=" . $pgPort . ";dbname=" . $pgDatabase . ";sslmode=" . $sslMode,
+                    $pgUser,
+                    $pgPassword,
+                    [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
+                );
+            } else {
+                $this->conn = new PDO(
+                    "mysql:host=" . $host . ";port=" . $port . ";dbname=" . $db_name . ";charset=utf8mb4",
+                    $username,
+                    $password
+                );
+            }
+
+            $this->conn->setAttribute(
+                PDO::ATTR_ERRMODE,
+                PDO::ERRMODE_EXCEPTION
+            );
+
+            // Ensure notifications table exists
+            $this->initializeNotificationsTable();
+
+        } catch (PDOException $exception) {
+            error_log("Database connection failed: " . $exception->getMessage());
+            die("Database connection failed. Please check your configuration.");
+        }
+
+        return $this->conn;
+    }
+
+    private function initializeNotificationsTable() {
+        if ($this->conn->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql') {
+            return;
+        }
+        try {
+            $this->conn->exec("CREATE TABLE IF NOT EXISTS notifications (
+                id INT AUTO_INCREMENT PRIMARY KEY,
+                type VARCHAR(50) NOT NULL DEFAULT 'info',
+                title VARCHAR(255) NOT NULL,
+                message TEXT NOT NULL,
+                user_id INT NULL,
+                priority ENUM('low', 'medium', 'high', 'critical') DEFAULT 'medium',
+                is_read BOOLEAN DEFAULT FALSE,
+                action_url VARCHAR(255) NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                INDEX idx_user_read (user_id, is_read),
+                INDEX idx_created_at (created_at),
+                INDEX idx_type (type)
+            )");
+        } catch (PDOException $e) {
+            error_log("Failed to create notifications table: " . $e->getMessage());
+        }
+    }
+}
