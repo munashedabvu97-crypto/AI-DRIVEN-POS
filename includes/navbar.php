@@ -51,7 +51,7 @@
                                 INDEX idx_user_read (user_id, is_read),
                                 INDEX idx_created (created_at)
                             )");
-                            $stmt_nav = $db_nav->prepare("SELECT COUNT(*) FROM notifications WHERE (user_id = ? OR user_id IS NULL) AND is_read = FALSE");
+                            $stmt_nav = $db_nav->prepare("SELECT COUNT(*) FROM notifications WHERE (user_id = ? OR user_id IS NULL) AND is_read = 0");
                             $stmt_nav->execute([$_SESSION['user_id']]);
                             $unread_count = $stmt_nav->fetchColumn();
                             if ($unread_count > 0): ?>
@@ -60,8 +60,8 @@
                                 </span>
                             <?php endif;
                         }
-                    } catch (Exception $e) {
-                        error_log("Navbar notification error: " . $e->getMessage());
+                    } catch (Exception $navErr) {
+                        error_log("Navbar notification error: " . $navErr->getMessage());
                     }
                     ?>
                 </a>

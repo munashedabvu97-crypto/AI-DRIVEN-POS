@@ -291,11 +291,12 @@ try {
                 GROUP BY product_id
             ) as sales_data ON p.id = sales_data.product_id
             GROUP BY p.id, p.product_name, c.name, p.stock_quantity, p.price, p.date_added
-            HAVING units_sold = 0 OR (units_sold / GREATEST(days_in_inventory, 1)) < 0.1 
+            HAVING COALESCE(SUM(sales_data.units_sold), 0) = 0
+                OR (COALESCE(SUM(sales_data.units_sold), 0) / GREATEST(DATEDIFF(?, p.date_added), 1)) < 0.1 
             ORDER BY inventory_value DESC";
 
             $stmt = $db->prepare($query);
-            $stmt->execute([$date_to, $date_from, $date_to]);
+            $stmt->execute([$date_to, $date_from, $date_to, $date_to]);
             $report_data = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
             $total_slow_value = array_sum(array_column($report_data, 'inventory_value'));
@@ -399,7 +400,7 @@ try {
                 GROUP BY product_id
             ) as sales_data ON p.id = sales_data.product_id
             GROUP BY p.id, p.product_name, p.price, p.cost_price
-            HAVING units_sold > 0
+            HAVING COALESCE(SUM(sales_data.units_sold), 0) > 0
             ORDER BY estimated_profit DESC";
 
             $stmt = $db->prepare($query);
@@ -766,10 +767,10 @@ try {
                                                     <?php echo date('M d, Y H:i', strtotime($row['created_at'])); ?>
                                                 </td>
                                                 <td>
-                                                    <?php echo htmlspecialchars($row['product_name']); ?>
+                                                    <?php echo htmlspecialchars((string)($row['product_name'] ?? '')); ?>
                                                 </td>
                                                 <td>
-                                                    <?php echo htmlspecialchars($row['barcode']); ?>
+                                                    <?php echo htmlspecialchars((string)($row['barcode'] ?? '')); ?>
                                                 </td>
                                                 <td>
                                                     <?php echo $row['quantity']; ?>
@@ -785,13 +786,13 @@ try {
                                                 </td>
                                             <?php elseif ($report_type === 'stock'): ?>
                                                 <td>
-                                                    <?php echo htmlspecialchars($row['product_name']); ?>
+                                                    <?php echo htmlspecialchars((string)($row['product_name'] ?? '')); ?>
                                                 </td>
                                                 <td>
-                                                    <?php echo htmlspecialchars($row['category_name']); ?>
+                                                    <?php echo htmlspecialchars((string)($row['category_name'] ?? '')); ?>
                                                 </td>
                                                 <td>
-                                                    <?php echo htmlspecialchars($row['supplier_name']); ?>
+                                                    <?php echo htmlspecialchars((string)($row['supplier_name'] ?? '')); ?>
                                                 </td>
                                                 <td>$
                                                     <?php echo number_format($row['price'], 2); ?>
@@ -816,13 +817,13 @@ try {
                                                 </td>
                                             <?php elseif ($report_type === 'low_stock'): ?>
                                                 <td>
-                                                    <?php echo htmlspecialchars($row['product_name']); ?>
+                                                    <?php echo htmlspecialchars((string)($row['product_name'] ?? '')); ?>
                                                 </td>
                                                 <td>
-                                                    <?php echo htmlspecialchars($row['category_name']); ?>
+                                                    <?php echo htmlspecialchars((string)($row['category_name'] ?? '')); ?>
                                                 </td>
                                                 <td>
-                                                    <?php echo htmlspecialchars($row['supplier_name']); ?>
+                                                    <?php echo htmlspecialchars((string)($row['supplier_name'] ?? '')); ?>
                                                 </td>
                                                 <td>
                                                     <?php echo $row['stock_quantity']; ?>
@@ -835,7 +836,7 @@ try {
                                                 </td>
                                             <?php elseif ($report_type === 'profit_loss'): ?>
                                                 <td>
-                                                    <?php echo htmlspecialchars($row['category']); ?>
+                                                    <?php echo htmlspecialchars((string)($row['category'] ?? '')); ?>
                                                 </td>
                                                 <td>$
                                                     <?php echo number_format($row['revenue'], 2); ?>
@@ -851,13 +852,13 @@ try {
                                                 </td>
                                             <?php elseif ($report_type === 'inventory_valuation'): ?>
                                                 <td>
-                                                    <?php echo htmlspecialchars($row['product_name']); ?>
+                                                    <?php echo htmlspecialchars((string)($row['product_name'] ?? '')); ?>
                                                 </td>
                                                 <td>
-                                                    <?php echo htmlspecialchars($row['category']); ?>
+                                                    <?php echo htmlspecialchars((string)($row['category'] ?? '')); ?>
                                                 </td>
                                                 <td>
-                                                    <?php echo htmlspecialchars($row['supplier']); ?>
+                                                    <?php echo htmlspecialchars((string)($row['supplier'] ?? '')); ?>
                                                 </td>
                                                 <td>
                                                     <?php echo number_format($row['stock_quantity']); ?>
@@ -870,16 +871,16 @@ try {
                                                 </td>
                                             <?php elseif ($report_type === 'supplier_performance'): ?>
                                                 <td>
-                                                    <?php echo htmlspecialchars($row['supplier']); ?>
+                                                    <?php echo htmlspecialchars((string)($row['supplier'] ?? '')); ?>
                                                 </td>
                                                 <td>
-                                                    <?php echo number_format($row['products_supplied']); ?>
+                                                    <?php echo number_format((float)($row['products_supplied'] ?? 0)); ?>
                                                 </td>
                                                 <td>
-                                                    <?php echo number_format($row['total_stock']); ?>
+                                                    <?php echo number_format((float)($row['total_stock'] ?? 0)); ?>
                                                 </td>
                                                 <td>$
-                                                    <?php echo number_format($row['inventory_value'], 2); ?>
+                                                    <?php echo number_format((float)($row['inventory_value'] ?? 0), 2); ?>
                                                 </td>
                                                 <td>$
                                                     <?php echo number_format($row['sales_revenue'], 2); ?>
@@ -889,10 +890,10 @@ try {
                                                 </td>
                                             <?php elseif ($report_type === 'abc_analysis'): ?>
                                                 <td>
-                                                    <?php echo htmlspecialchars($row['product_name']); ?>
+                                                    <?php echo htmlspecialchars((string)($row['product_name'] ?? '')); ?>
                                                 </td>
                                                 <td>
-                                                    <?php echo htmlspecialchars($row['category']); ?>
+                                                    <?php echo htmlspecialchars((string)($row['category'] ?? '')); ?>
                                                 </td>
                                                 <td>$
                                                     <?php echo number_format($row['revenue'], 2); ?>
@@ -904,7 +905,7 @@ try {
                                                     <?php echo number_format($row['stock_quantity']); ?>
                                                 </td>
                                                 <td>$
-                                                    <?php echo number_format($row['inventory_value'], 2); ?>
+                                                    <?php echo number_format((float)($row['inventory_value'] ?? 0), 2); ?>
                                                 </td>
                                                 <td>
                                                     <span class="badge bg-<?php
@@ -917,10 +918,10 @@ try {
                                                 </td>
                                             <?php elseif ($report_type === 'slow_moving'): ?>
                                                 <td>
-                                                    <?php echo htmlspecialchars($row['product_name']); ?>
+                                                    <?php echo htmlspecialchars((string)($row['product_name'] ?? '')); ?>
                                                 </td>
                                                 <td>
-                                                    <?php echo htmlspecialchars($row['category']); ?>
+                                                    <?php echo htmlspecialchars((string)($row['category'] ?? '')); ?>
                                                 </td>
                                                 <td>
                                                     <?php echo number_format($row['stock_quantity']); ?>
@@ -929,7 +930,7 @@ try {
                                                     <?php echo number_format($row['price'], 2); ?>
                                                 </td>
                                                 <td>$
-                                                    <?php echo number_format($row['inventory_value'], 2); ?>
+                                                    <?php echo number_format((float)($row['inventory_value'] ?? 0), 2); ?>
                                                 </td>
                                                 <td>
                                                     <?php echo number_format($row['units_sold']); ?>
@@ -952,7 +953,7 @@ try {
                                                 </td>
                                             <?php elseif ($report_type === 'turnover_analysis'): ?>
                                                 <td>
-                                                    <?php echo htmlspecialchars($row['product_name']); ?>
+                                                    <?php echo htmlspecialchars((string)($row['product_name'] ?? '')); ?>
                                                 </td>
                                                 <td>
                                                     <?php echo number_format($row['stock_quantity']); ?>
@@ -977,7 +978,7 @@ try {
                                                 </td>
                                             <?php elseif ($report_type === 'profit_analysis'): ?>
                                                 <td>
-                                                    <?php echo htmlspecialchars($row['product_name']); ?>
+                                                    <?php echo htmlspecialchars((string)($row['product_name'] ?? '')); ?>
                                                 </td>
                                                 <td>$
                                                     <?php echo number_format($row['selling_price'], 2); ?>

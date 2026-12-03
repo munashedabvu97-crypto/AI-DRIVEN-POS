@@ -207,9 +207,12 @@ function productsWithHistory(PDO $db, array $productIds): array
     }
     $tables = ['sale_items', 'sales', 'invoice_items', 'inventory_logs', 'purchase_order_items', 'reservations',
         'stock_transfer_items', 'product_locations', 'reorder_rules', 'forecast_data', 'forecast_data_advanced'];
-    $fk = $db->query("SELECT TABLE_NAME FROM information_schema.KEY_COLUMN_USAGE
-                      WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_NAME = 'products' AND REFERENCED_COLUMN_NAME = 'id'
-                        AND COLUMN_NAME = 'product_id'")->fetchAll(PDO::FETCH_COLUMN);
+    $fk = [];
+    foreach (dbForeignKeysTo($db, 'products', 'id') as [$fkTable, $fkColumn]) {
+        if ($fkColumn === 'product_id') {
+            $fk[] = $fkTable;
+        }
+    }
     $tables = array_unique(array_merge($tables, $fk));
     $existing = $db->query("SELECT TABLE_NAME FROM information_schema.COLUMNS
                             WHERE TABLE_SCHEMA = DATABASE() AND COLUMN_NAME = 'product_id'")->fetchAll(PDO::FETCH_COLUMN);

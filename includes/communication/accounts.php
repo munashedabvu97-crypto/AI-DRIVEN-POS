@@ -531,11 +531,13 @@ class CommAccountManager
                 $this->repo->noteApiFailure($account, $r['error']);
                 throw new RuntimeException(commExplainError($r['error'], 'whatsapp'));
             }
+            $upsert = $db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql'
+                ? 'ON CONFLICT (account_id, name, language) DO UPDATE SET template_id = EXCLUDED.template_id, category = EXCLUDED.category, status = EXCLUDED.status, components = EXCLUDED.components, synced_at = EXCLUDED.synced_at'
+                : 'ON DUPLICATE KEY UPDATE template_id = VALUES(template_id), category = VALUES(category), status = VALUES(status), components = VALUES(components), synced_at = VALUES(synced_at)';
             foreach ($r['data']['data'] ?? [] as $t) {
                 $db->prepare(
                     'INSERT INTO comm_wa_templates (account_id, template_id, name, language, category, status, components, synced_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                     ON DUPLICATE KEY UPDATE template_id = VALUES(template_id), category = VALUES(category), status = VALUES(status), components = VALUES(components), synced_at = VALUES(synced_at)'
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?) ' . $upsert
                 )->execute([$accountId, $t['id'] ?? null, $t['name'], $t['language'], $t['category'] ?? null, $t['status'] ?? 'UNKNOWN', commJson($t['components'] ?? []), $now]);
                 $seen[] = $t['name'] . '|' . $t['language'];
             }

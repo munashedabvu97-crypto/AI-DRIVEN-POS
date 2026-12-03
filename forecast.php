@@ -43,7 +43,7 @@ try {
         LEFT JOIN invoice_items ii ON p.id = ii.product_id
         LEFT JOIN invoices i ON ii.invoice_id = i.id AND i.payment_status = 'paid'
         GROUP BY p.id, p.product_name
-        HAVING total_sold > 0
+        HAVING COALESCE(SUM(ii.quantity), 0) > 0
         ORDER BY total_sold DESC 
         LIMIT 5";
     $top_products = $db->query($top_products_query)->fetchAll(PDO::FETCH_ASSOC);

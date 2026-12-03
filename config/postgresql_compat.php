@@ -32,6 +32,14 @@ class PostgreSQLPDO extends PDO
     {
         $sql = str_replace('`', '"', $sql);
 
+        // MySQL: SET time_zone = '+02:00'  ->  PostgreSQL: SET TIME ZONE INTERVAL '+02:00' HOUR TO MINUTE
+        if (preg_match('/^\s*SET\s+(?:SESSION\s+)?time_zone\s*=\s*\'([+-]\d{1,2}:\d{2})\'\s*;?\s*$/i', $sql, $m)) {
+            return "SET TIME ZONE INTERVAL '" . $m[1] . "' HOUR TO MINUTE";
+        }
+        if (preg_match('/^\s*SET\s+(?:SESSION\s+)?time_zone\s*=\s*(\'[^\']+\')\s*;?\s*$/i', $sql, $m)) {
+            return 'SET TIME ZONE ' . $m[1];
+        }
+
         $sql = preg_replace('/\bNOW\s*\(\s*\)/i', 'CURRENT_TIMESTAMP', $sql);
         $sql = preg_replace('/\bCURDATE\s*\(\s*\)/i', 'CURRENT_DATE', $sql);
         $sql = preg_replace('/\bIFNULL\s*\(/i', 'COALESCE(', $sql);
@@ -55,19 +63,36 @@ class PostgreSQLPDO extends PDO
         $sql = preg_replace('/\bDATE\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)/i', 'CAST($1 AS DATE)', $sql);
         $sql = preg_replace('/\bCONCAT\s*\(/i', 'CONCAT(', $sql);
 
-        $sql = preg_replace_callback('/\bIF\s*\(([^,]+),([^,]+),([^\)]+)\)/i',
-            fn($m) => 'CASE WHEN ' . trim($m[1]) . ' THEN ' . trim($m[2]) . ' ELSE ' . trim($m[3]) . ' END', $sql);
-
-        $sql = preg_replace_callback('/\bTIMESTAMPDIFF\s*\(\s*(SECOND|MINUTE|HOUR|DAY|WEEK|MONTH|YEAR)\s*,\s*([^,]+),\s*([^\)]+)\)/i', function ($m) {
-            $unit = strtoupper($m[1]);
-            if ($unit === 'SECOND') return "EXTRACT(EPOCH FROM (" . trim($m[3]) . '-' . trim($m[2]) . "))";
-            if ($unit === 'MINUTE') return "FLOOR(EXTRACT(EPOCH FROM (" . trim($m[3]) . '-' . trim($m[2]) . "))/60)";
-            if ($unit === 'HOUR') return "FLOOR(EXTRACT(EPOCH FROM (" . trim($m[3]) . '-' . trim($m[2]) . "))/3600)";
-            if ($unit === 'DAY') return "FLOOR(EXTRACT(EPOCH FROM (" . trim($m[3]) . '-' . trim($m[2]) . "))/86400)";
-            if ($unit === 'WEEK') return "FLOOR(EXTRACT(EPOCH FROM (" . trim($m[3]) . '-' . trim($m[2]) . "))/604800)";
-            if ($unit === 'MONTH') return "FLOOR(EXTRACT(YEAR FROM age(" . trim($m[3]) . ',' . trim($m[2]) . "))*12+EXTRACT(MONTH FROM age(" . trim($m[3]) . ',' . trim($m[2]) . ")))";
-            return "FLOOR(EXTRACT(YEAR FROM age(" . trim($m[3]) . ',' . trim($m[2]) . "))";
-        }, $sql);
+        // MySQL functions whose arguments may contain commas or nested calls: parsed properly.
+        $sql = $this->replaceFunction($sql, 'IF', function (array $a) {
+            return count($a) === 3 ? "CASE WHEN {$a[0]} THEN {$a[1]} ELSE {$a[2]} END" : null;
+        });
+        $sql = $this->replaceFunction($sql, 'TIMESTAMPDIFF', function (array $a) {
+            if (count($a) !== 3) return null;
+            $unit = strtoupper($a[0]);
+            $secs = "EXTRACT(EPOCH FROM (({$a[2]}) - ({$a[1]})))";
+            $age = "age({$a[2]}, {$a[1]})";
+            switch ($unit) {
+                case 'SECOND': return "FLOOR($secs)";
+                case 'MINUTE': return "FLOOR($secs / 60)";
+                case 'HOUR':   return "FLOOR($secs / 3600)";
+                case 'DAY':    return "FLOOR($secs / 86400)";
+                case 'WEEK':   return "FLOOR($secs / 604800)";
+                case 'MONTH':  return "(EXTRACT(YEAR FROM $age) * 12 + EXTRACT(MONTH FROM $age))";
+                case 'YEAR':   return "EXTRACT(YEAR FROM $age)";
+            }
+            return null;
+        });
+        $sql = $this->replaceFunction($sql, 'DATEDIFF', function (array $a) {
+            return count($a) === 2 ? "(CAST({$a[0]} AS DATE) - CAST({$a[1]} AS DATE))" : null;
+        });
+        $sql = $this->replaceFunction($sql, 'SUBSTRING_INDEX', function (array $a) {
+            if (count($a) !== 3) return null;
+            if (trim($a[2]) === '1') return "split_part({$a[0]}, {$a[1]}, 1)";
+            if (trim($a[2]) === '-1') return "reverse(split_part(reverse({$a[0]}), reverse({$a[1]}), 1))";
+            return null;
+        });
+        $sql = preg_replace('/\bAS\s+(?:UNSIGNED|SIGNED)(?:\s+INTEGER)?\b/i', 'AS BIGINT', $sql);
 
         if (preg_match('/^\s*SHOW\s+TABLES\s+LIKE\s+[\'\"]([^\'\"]+)/i', $sql, $m)) {
             return "SELECT table_name AS \"Tables_in_database\" FROM information_schema.tables WHERE table_schema = 'public' AND table_name LIKE '" . str_replace("'", "''", $m[1]) . "'";
@@ -113,6 +138,53 @@ class PostgreSQLPDO extends PDO
         $sql = $this->rewriteBooleanSums($sql);
 
         return trim($sql);
+    }
+
+    /**
+     * Rewrite every call NAME(arg, arg, ...) using $build(array $args) — arguments are split on
+     * top-level commas only (nested calls and string literals are respected) and are themselves
+     * rewritten first. When $build returns null the call is left as it was.
+     */
+    private function replaceFunction(string $sql, string $name, callable $build): string
+    {
+        $out = '';
+        $pos = 0;
+        $len = strlen($sql);
+        while (preg_match('/(?<![\w.])' . preg_quote($name, '/') . '\s*\(/i', $sql, $m, PREG_OFFSET_CAPTURE, $pos)) {
+            $start = $m[0][1];
+            $i = $start + strlen($m[0][0]);
+            $depth = 1;
+            $args = [];
+            $argStart = $i;
+            $inStr = false;
+            for (; $i < $len; $i++) {
+                $c = $sql[$i];
+                if ($inStr) {
+                    if ($c === "'") {
+                        if ($i + 1 < $len && $sql[$i + 1] === "'") { $i++; } else { $inStr = false; }
+                    }
+                    continue;
+                }
+                if ($c === "'") { $inStr = true; }
+                elseif ($c === '(') { $depth++; }
+                elseif ($c === ')') {
+                    if (--$depth === 0) { break; }
+                } elseif ($c === ',' && $depth === 1) {
+                    $args[] = substr($sql, $argStart, $i - $argStart);
+                    $argStart = $i + 1;
+                }
+            }
+            if ($depth !== 0) {
+                break; // unbalanced: leave the rest untouched
+            }
+            $args[] = substr($sql, $argStart, $i - $argStart);
+            $args = array_map(fn($a) => trim($this->replaceFunction($a, $name, $build)), $args);
+            $replacement = $build($args);
+            $out .= substr($sql, $pos, $start - $pos)
+                . ($replacement ?? substr($sql, $start, $i + 1 - $start));
+            $pos = $i + 1;
+        }
+        return $out . substr($sql, $pos);
     }
 
     /**
@@ -216,4 +288,31 @@ class PostgreSQLPDO extends PDO
         }
         return false;
     }
+}
+
+/**
+ * Columns in other tables that have a foreign key to $table.$column, as [[table, column], ...].
+ * Works on MySQL/MariaDB and PostgreSQL (their catalogues differ).
+ */
+function dbForeignKeysTo(PDO $db, string $table, string $column): array
+{
+    if ($db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql') {
+        $stmt = $db->prepare(
+            "SELECT kcu.table_name AS t, kcu.column_name AS c
+             FROM information_schema.table_constraints tc
+             JOIN information_schema.key_column_usage kcu
+               ON kcu.constraint_name = tc.constraint_name AND kcu.constraint_schema = tc.constraint_schema
+             JOIN information_schema.constraint_column_usage ccu
+               ON ccu.constraint_name = tc.constraint_name AND ccu.constraint_schema = tc.constraint_schema
+             WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = current_schema()
+               AND ccu.table_name = ? AND ccu.column_name = ?"
+        );
+    } else {
+        $stmt = $db->prepare(
+            'SELECT TABLE_NAME AS t, COLUMN_NAME AS c FROM information_schema.KEY_COLUMN_USAGE
+             WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_NAME = ? AND REFERENCED_COLUMN_NAME = ?'
+        );
+    }
+    $stmt->execute([$table, $column]);
+    return array_map(static fn($r) => [$r['t'], $r['c']], $stmt->fetchAll(PDO::FETCH_ASSOC));
 }

@@ -74,8 +74,10 @@ try {
     $table_exists = $db->query("SHOW TABLES LIKE 'users'")->rowCount() > 0;
     
     if ($table_exists) {
-        // Check current ENUM values
-        $columns = $db->query("SHOW COLUMNS FROM users WHERE Field = 'role'")->fetch(PDO::FETCH_ASSOC);
+        // Check current ENUM values (MySQL only; on PostgreSQL role is a plain text column)
+        $columns = $db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql'
+            ? false
+            : $db->query("SHOW COLUMNS FROM users WHERE Field = 'role'")->fetch(PDO::FETCH_ASSOC);
         if ($columns) {
             error_log("Current role column definition: " . $columns['Type']);
             

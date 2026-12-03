@@ -1,6 +1,17 @@
 <?php
 require_once __DIR__ . '/postgresql_compat.php';
 
+// The shop's local time zone, used by PHP and by the database session so "today", receipts
+// and record timestamps match the shop's clock (servers such as Render and Neon run on UTC).
+// Override with the APP_TIMEZONE environment variable.
+if (!defined('APP_TIMEZONE')) {
+    $appTimezone = getenv('APP_TIMEZONE') ?: 'Africa/Harare';
+    if (!@date_default_timezone_set($appTimezone)) {
+        date_default_timezone_set('UTC');
+    }
+    define('APP_TIMEZONE', date_default_timezone_get());
+}
+
 class Database {
     private $host = "localhost";
     private $port = "3306";
@@ -41,12 +52,14 @@ class Database {
                     $pgPassword,
                     [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
                 );
+                $this->conn->exec("SET TIME ZONE " . $this->conn->quote(APP_TIMEZONE));
             } else {
                 $this->conn = new PDO(
                     "mysql:host=" . $host . ";port=" . $port . ";dbname=" . $db_name . ";charset=utf8mb4",
                     $username,
                     $password
                 );
+                $this->conn->exec("SET time_zone = '" . date('P') . "'");
             }
 
             $this->conn->setAttribute(

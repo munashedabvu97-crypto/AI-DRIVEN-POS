@@ -226,11 +226,11 @@ function autoCheckLowStock() {
                 FROM products p 
                 LEFT JOIN categories c ON p.category_id = c.id 
                 WHERE p.stock_quantity <= p.reorder_level 
-                AND p.id NOT IN (
-                    SELECT SUBSTRING_INDEX(SUBSTRING_INDEX(message, 'ID: ', -1), ' ', 1) 
-                    FROM notifications 
-                    WHERE type = 'low_stock' 
-                    AND created_at > DATE_SUB(NOW(), INTERVAL 2 HOUR)
+                AND NOT EXISTS (
+                    SELECT 1 FROM notifications n
+                    WHERE n.type = 'low_stock'
+                    AND n.created_at > DATE_SUB(NOW(), INTERVAL 2 HOUR)
+                    AND n.message LIKE CONCAT('%(ID: ', p.id, ')%')
                 )
                 LIMIT 5
             ");

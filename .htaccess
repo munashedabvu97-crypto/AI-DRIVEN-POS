@@ -1,6 +1,8 @@
 Options -Indexes
 
-<FilesMatch "(database\.php|\.env|\.sql|\.md|composer\.json|Dockerfile|render\.yaml)$">
+# (config/database.php is protected by the config/ rule below; the root database.php is the
+# admin "Database" page and must stay reachable.)
+<FilesMatch "(\.env|\.sql|\.md|composer\.json|Dockerfile|render\.yaml)$">
   Require all denied
 </FilesMatch>
 
