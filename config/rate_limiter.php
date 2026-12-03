@@ -10,11 +10,11 @@ class RateLimiter {
     private function createTable() {
         try {
             $this->db->exec("CREATE TABLE IF NOT EXISTS rate_limits (
-                id INT AUTO_INCREMENT PRIMARY KEY,
+                id SERIAL PRIMARY KEY,
                 ip_address VARCHAR(45) NOT NULL,
                 action VARCHAR(50) NOT NULL,
                 attempts INT DEFAULT 1,
-                last_attempt TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                last_attempt TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 blocked_until TIMESTAMP NULL,
                 INDEX idx_ip_action (ip_address, action),
                 INDEX idx_blocked_until (blocked_until)
@@ -28,7 +28,7 @@ class RateLimiter {
         $ip = $this->getClientIP();
         
         // Clean old records
-        $this->db->prepare("DELETE FROM rate_limits WHERE last_attempt < DATE_SUB(NOW(), INTERVAL ? SECOND)")
+        $this->db->prepare("DELETE FROM rate_limits WHERE last_attempt < CURRENT_TIMESTAMP - (CAST(? AS BIGINT) * INTERVAL '1 second')")
                  ->execute([$timeWindow]);
         
         // Check if currently blocked
@@ -51,7 +51,7 @@ class RateLimiter {
                 // Block for increasing time based on attempts
                 $blockTime = min(3600, $timeWindow * pow(2, $attempts - $maxAttempts)); // Max 1 hour
                 
-                $stmt = $this->db->prepare("UPDATE rate_limits SET attempts = ?, blocked_until = DATE_ADD(NOW(), INTERVAL ? SECOND) WHERE ip_address = ? AND action = ?");
+                $stmt = $this->db->prepare("UPDATE rate_limits SET attempts = ?, blocked_until = CURRENT_TIMESTAMP + (CAST(? AS BIGINT) * INTERVAL '1 second') WHERE ip_address = ? AND action = ?");
                 $stmt->execute([$attempts, $blockTime, $ip, $action]);
                 
                 return false;
