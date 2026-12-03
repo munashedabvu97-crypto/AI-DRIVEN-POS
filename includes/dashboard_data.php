@@ -44,10 +44,10 @@ function dashInventory(PDO $db): array
 {
     $r = $db->query(
         "SELECT
-            COALESCE(SUM(is_active = 1), 0) AS active,
-            COALESCE(SUM(is_active = 0), 0) AS archived,
-            COALESCE(SUM(is_active = 1 AND stock_quantity <= 0), 0) AS out_of_stock,
-            COALESCE(SUM(is_active = 1 AND stock_quantity > 0 AND stock_quantity <= reorder_level), 0) AS low_stock,
+            COALESCE(SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END), 0) AS active,
+            COALESCE(SUM(CASE WHEN is_active = 0 THEN 1 ELSE 0 END), 0) AS archived,
+            COALESCE(SUM(CASE WHEN is_active = 1 AND stock_quantity <= 0 THEN 1 ELSE 0 END), 0) AS out_of_stock,
+            COALESCE(SUM(CASE WHEN is_active = 1 AND stock_quantity > 0 AND stock_quantity <= reorder_level THEN 1 ELSE 0 END), 0) AS low_stock,
             COALESCE(SUM(CASE WHEN is_active = 1 AND stock_quantity > 0 THEN stock_quantity END), 0) AS units,
             COALESCE(SUM(CASE WHEN is_active = 1 AND stock_quantity > 0 THEN stock_quantity * price END), 0) AS value_price,
             COALESCE(SUM(CASE WHEN is_active = 1 AND stock_quantity > 0 THEN stock_quantity * COALESCE(cost_price, 0) END), 0) AS value_cost

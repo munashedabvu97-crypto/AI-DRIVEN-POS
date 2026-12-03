@@ -109,6 +109,12 @@ class PostgreSQLPDO extends PDO
         $sql = preg_replace('/\s+DEFAULT\s+CURRENT_TIMESTAMP\s+ON\s+UPDATE\s+CURRENT_TIMESTAMP/i', ' DEFAULT CURRENT_TIMESTAMP', $sql);
         $sql = preg_replace('/\s+(ENGINE|CHARSET|COLLATE)\s*=?[^;]*$/i', '', $sql);
 
+        $sql = str_replace('SUM(is_active = 1)', 'SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END)', $sql);
+        $sql = str_replace('SUM(is_active = 0)', 'SUM(CASE WHEN is_active = 0 THEN 1 ELSE 0 END)', $sql);
+        $sql = str_replace("SUM(status = 'connected')", "SUM(CASE WHEN status = 'connected' THEN 1 ELSE 0 END)", $sql);
+        $sql = preg_replace('/SUM\((\w+(?:\.\w+)?)\s*=\s*([^\)]+)\)/', 'SUM(CASE WHEN $1 = $2 THEN 1 ELSE 0 END)', $sql);
+        $sql = preg_replace('/SUM\(([^\)]+)\s+AND\s+([^\)]+)\)/', 'SUM(CASE WHEN $1 AND $2 THEN 1 ELSE 0 END)', $sql);
+
         return trim($sql);
     }
 
