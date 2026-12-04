@@ -45,9 +45,14 @@ class Database {
                 $pgPassword = isset($url['pass']) ? rawurldecode($url['pass']) : '';
                 parse_str($url['query'] ?? '', $pgOptions);
                 $sslMode = $pgOptions['sslmode'] ?? 'require';
+                $dsn = "pgsql:host=" . $pgHost . ";port=" . $pgPort . ";dbname=" . $pgDatabase . ";sslmode=" . $sslMode;
+                // Neon connection strings add channel_binding=require; honour it when given.
+                if (isset($pgOptions['channel_binding']) && preg_match('/^(disable|prefer|require)$/', $pgOptions['channel_binding'])) {
+                    $dsn .= ";channel_binding=" . $pgOptions['channel_binding'];
+                }
 
                 $this->conn = new PostgreSQLPDO(
-                    "pgsql:host=" . $pgHost . ";port=" . $pgPort . ";dbname=" . $pgDatabase . ";sslmode=" . $sslMode,
+                    $dsn,
                     $pgUser,
                     $pgPassword,
                     [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]

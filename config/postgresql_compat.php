@@ -136,8 +136,25 @@ class PostgreSQLPDO extends PDO
         $sql = preg_replace('/\s+(ENGINE|CHARSET|COLLATE)\s*=?[^;]*$/i', '', $sql);
 
         $sql = $this->rewriteBooleanSums($sql);
+        $sql = $this->caseInsensitiveLike($sql);
 
         return trim($sql);
+    }
+
+    /**
+     * MySQL/MariaDB's LIKE ignores case (utf8mb4_general_ci); PostgreSQL's does not, so product,
+     * customer and conversation searches would stop matching "milk" against "Milk". Rewrite LIKE
+     * to ILIKE outside quoted string literals only, so stored text is never altered.
+     */
+    private function caseInsensitiveLike(string $sql): string
+    {
+        $parts = preg_split("/('(?:[^']|'')*')/", $sql, -1, PREG_SPLIT_DELIM_CAPTURE);
+        foreach ($parts as $i => $part) {
+            if ($i % 2 === 0) {
+                $parts[$i] = preg_replace('/(?<![\w"])LIKE\b/i', 'ILIKE', $part);
+            }
+        }
+        return implode('', $parts);
     }
 
     /**
@@ -268,7 +285,7 @@ class PostgreSQLPDO extends PDO
         do {
             $flat = preg_replace('/\([^()]*\)/', ' ', $flat, -1, $n);
         } while ($n > 0);
-        return (bool)preg_match('/(<>|!=|<=|>=|=|<|>)|\b(AND|OR|NOT|IN|IS|LIKE|BETWEEN)\b/i', $flat);
+        return (bool)preg_match('/(<>|!=|<=|>=|=|<|>)|\b(AND|OR|NOT|IN|IS|I?LIKE|BETWEEN)\b/i', $flat);
     }
 
     public function lastInsertId(?string $name = null): string|false
