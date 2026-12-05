@@ -1,6 +1,30 @@
 <?php
 require_once __DIR__ . '/postgresql_compat.php';
 
+// Settings can come from a .env file in the project folder (KEY=value per line), so a copy of this
+// folder connects to the same database without extra setup. Real environment variables (Render) win.
+// .env holds the database password: it is kept out of git (.gitignore).
+(function () {
+    $file = dirname(__DIR__) . '/.env';
+    if (!is_readable($file)) {
+        return;
+    }
+    foreach (file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
+        $line = trim($line);
+        if ($line === '' || $line[0] === '#' || strpos($line, '=') === false) {
+            continue;
+        }
+        [$key, $value] = array_map('trim', explode('=', $line, 2));
+        if (strlen($value) >= 2 && ($value[0] === '"' || $value[0] === "'") && substr($value, -1) === $value[0]) {
+            $value = substr($value, 1, -1);
+        }
+        if ($key !== '' && getenv($key) === false) {
+            putenv("$key=$value");
+            $_ENV[$key] = $value;
+        }
+    }
+})();
+
 // The shop's local time zone, used by PHP and by the database session so "today", receipts
 // and record timestamps match the shop's clock (servers such as Render and Neon run on UTC).
 // Override with the APP_TIMEZONE environment variable.
