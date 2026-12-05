@@ -5,10 +5,12 @@
  * Shows only customer-safe information: name, category, photo, selling price (optional), availability.
  */
 
+define('POS_PUBLIC_PAGE', true); // robots rules are set below (config/session.php)
 ob_start();
 require_once __DIR__ . '/config/session.php';
 require_once __DIR__ . '/includes/catalogue.php';
 require_once __DIR__ . '/includes/communication/auto_responder.php';
+require_once __DIR__ . '/includes/seo.php';
 ob_end_clean();
 
 $settings = catalogueSettings();
@@ -26,15 +28,75 @@ $chatOn = $settings['enabled'] && $aiSettings['webchat_enabled']; // the chat AP
 if (!$available) {
     http_response_code(404);
 }
+
+// Search engines: index the catalogue only while it is switched on for customers.
+$indexable = $settings['enabled'];
+seoRobotsHeader($indexable);
+$seoTitle = $settings['title'] . ' — Shop In-Stock Products'
+    . ($settings['location'] ? ' in ' . $settings['location'] : '');
+$seoCategories = array_slice(array_keys($categories), 0, 6);
+$seoDescription = $settings['intro'] . ' ' . count($products) . (count($products) === 1 ? ' product' : ' products') . ' in stock'
+    . ($seoCategories ? ': ' . implode(', ', $seoCategories) : '') . '.'
+    . ($settings['location'] ? ' Visit us in ' . $settings['location'] . '.' : '');
+$seoImage = '';
+$seoItems = [];
+$priceCurrency = preg_match('/^[A-Z]{3}$/', (string)$settings['currency']) ? $settings['currency'] : null;
+foreach (array_slice($products, 0, 100) as $i => $p) {
+    $item = [
+        '@type' => 'Product',
+        'name' => $p['name'],
+        'category' => $p['category'],
+        'url' => seoUrl('catalogue.php') . '#product-' . $p['id'],
+    ];
+    if ($p['photo']) {
+        $item['image'] = seoUrl('catalogue_image.php?id=' . $p['id'] . '&size=full');
+        $seoImage = $seoImage ?: $item['image'];
+    }
+    if ($p['price'] !== null && $priceCurrency) {
+        $item['offers'] = [
+            '@type' => 'Offer',
+            'price' => $p['price'],
+            'priceCurrency' => $priceCurrency,
+            'availability' => $p['low'] ? 'https://schema.org/LimitedAvailability' : 'https://schema.org/InStock',
+            'url' => seoUrl('catalogue.php'),
+        ];
+    }
+    $seoItems[] = ['@type' => 'ListItem', 'position' => $i + 1, 'item' => $item];
+}
+$seoStore = array_filter([
+    '@context' => 'https://schema.org',
+    '@type' => 'Store',
+    'name' => $settings['title'],
+    'url' => seoUrl('catalogue.php'),
+    'description' => $settings['intro'],
+    'address' => $settings['location'] ?: null,
+    'telephone' => $settings['whatsapp'] ? '+' . $settings['whatsapp'] : null,
+    'image' => $seoImage ?: null,
+]);
+$seoJsonLd = $available ? [$seoStore, [
+    '@context' => 'https://schema.org',
+    '@type' => 'ItemList',
+    'name' => $settings['title'] . ' products',
+    'numberOfItems' => count($products),
+    'itemListElement' => $seoItems,
+]] : [];
 ?>
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="robots" content="noindex">
 <meta name="theme-color" content="#4f46e5">
-<title><?php echo $e($settings['title']); ?> — Catalogue</title>
+<title><?php echo $e($seoTitle); ?></title>
+<?php seoHeadTags([
+    'title' => $seoTitle,
+    'description' => $seoDescription,
+    'path' => 'catalogue.php',
+    'index' => $indexable,
+    'image' => $seoImage,
+    'site_name' => $settings['title'],
+    'json_ld' => $seoJsonLd,
+]); ?>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -208,7 +270,7 @@ if (!$available) {
 <header class="hero">
   <div class="wrap">
     <div class="brand"><i class="bi bi-bag-heart"></i> <?php echo $e($settings['title']); ?></div>
-    <h1>Shop what's in stock</h1>
+    <h1>Shop what's in stock<?php echo $settings['location'] ? ' in ' . $e($settings['location']) : ''; ?></h1>
     <p><?php echo $e($settings['intro']); ?></p>
     <div class="meta">
       <?php if ($available): ?><span><i class="bi bi-box-seam"></i> <?php echo count($products); ?> products available</span><?php endif; ?>
@@ -250,6 +312,14 @@ if (!$available) {
   </div>
   <div class="count" id="count" aria-live="polite"></div>
   <div class="grid" id="grid"></div>
+  <noscript>
+    <ul class="noscript-list">
+      <?php foreach ($products as $p): ?>
+        <li id="product-<?php echo (int)$p['id']; ?>"><?php echo $e($p['name']); ?> — <?php echo $e($p['category']); ?><?php
+          echo $p['price'] !== null ? ' — ' . $e($settings['currency']) . ' ' . $e($p['price']) : ''; ?></li>
+      <?php endforeach; ?>
+    </ul>
+  </noscript>
 <?php endif; ?>
 </main>
 

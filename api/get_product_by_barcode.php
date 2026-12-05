@@ -44,6 +44,13 @@ try {
         $stmt->execute([$barcode]);
         $product = $stmt->fetch(PDO::FETCH_ASSOC);
     }
+    // Cameras read the printed code (EAN-13 "0195236160452", UPC-A "195236160452") while the stored value
+    // may be the 14-digit GTIN "00195236160452": for numeric codes, match ignoring leading zeros.
+    if (!$product && ctype_digit($barcode) && ltrim($barcode, '0') !== '') {
+        $stmt = $db->prepare("SELECT * FROM products WHERE TRIM(LEADING '0' FROM barcode) = ? AND is_active = 1 ORDER BY id LIMIT 1");
+        $stmt->execute([ltrim($barcode, '0')]);
+        $product = $stmt->fetch(PDO::FETCH_ASSOC);
+    }
     
     if ($product) {
         // Enforce the expected mapping for Invoice Cart

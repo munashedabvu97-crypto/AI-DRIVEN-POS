@@ -104,7 +104,9 @@ function commBaseUrl(): string
     if ($configured) {
         return rtrim($configured, '/');
     }
-    $https = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
+    // Render (and other proxies) end HTTPS before Apache and report it in X-Forwarded-Proto.
+    $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || strtolower(trim(explode(',', (string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? ''))[0])) === 'https';
     $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
     $dir = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/');
     $dir = preg_replace('#/(api|webhooks)$#', '', $dir);

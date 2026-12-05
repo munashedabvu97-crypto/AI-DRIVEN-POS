@@ -286,6 +286,20 @@ $extra_head = '<style>
 .invoice-item-row > * { min-width: 0; }
 .invoice-item-label { font-weight: 600; color: var(--text-primary); font-size: 0.875rem; }
 .invoice-item-label small { display:block; color:var(--text-muted); font-weight:400; }
+/* Phones: the fixed columns are wider than the card, which squeezed the product name to one letter
+   per line. Name on its own line; price, quantity, total and remove underneath. */
+@media (max-width: 575.98px) {
+    .invoice-item-row {
+        grid-template-columns: auto minmax(110px, 1fr) auto 36px;
+        grid-template-areas: "name name name name" "price qty total remove";
+        row-gap: 0.4rem;
+    }
+    .invoice-item-row > :nth-child(1) { grid-area: name; }
+    .invoice-item-row > :nth-child(2) { grid-area: price; }
+    .invoice-item-row > :nth-child(3) { grid-area: qty; }
+    .invoice-item-row > :nth-child(4) { grid-area: total; }
+    .invoice-item-row > :nth-child(5) { grid-area: remove; }
+}
 
 /* Totals panel */
 .totals-row { display: flex; justify-content: space-between; padding: 0.4rem 0; font-size: 0.9rem; color: var(--text-secondary); }
@@ -540,8 +554,17 @@ include 'includes/head.php';
                     <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                 </div>
                 <div class="modal-body text-center">
-                    <div id="reader" style="width: 100%; min-height: 300px;"></div>
-                    <p class="text-muted mt-2 mb-0" id="scannerStatus">Initializing camera...</p>
+                    <div id="reader" style="width: 100%; min-height: 260px; background: #0f172a; border-radius: 10px; overflow: hidden;"></div>
+                    <p class="text-muted mt-2 mb-2" id="scannerStatus" role="status" aria-live="polite">Initializing camera...</p>
+                    <div class="d-flex flex-wrap gap-2 justify-content-center">
+                        <button type="button" class="btn btn-outline-secondary btn-sm" id="switchCameraBtn" style="display:none;">
+                            <i class="bi bi-arrow-repeat me-1"></i>Switch camera
+                        </button>
+                        <label class="btn btn-outline-primary btn-sm mb-0">
+                            <i class="bi bi-image me-1"></i>Scan from photo
+                            <input type="file" id="scanPhotoInput" accept="image/*" capture="environment" hidden>
+                        </label>
+                    </div>
                 </div>
             </div>
         </div>
@@ -549,7 +572,8 @@ include 'includes/head.php';
 
     <?php include 'includes/chatbot.php'; ?>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-    <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+    <script src="js/vendor/html5-qrcode.min.js"></script>
+    <script src="js/pos-scanner.js?v=4"></script>
     <script src="js/chatbot.js"></script>
     <script src="js/ui-enhancements.js"></script>
     <script>
@@ -557,86 +581,73 @@ include 'includes/head.php';
     let invoiceItems = [];
 
     /* ── Barcode Scanner Logic ─────────────────────────────────────── */
-    let html5QrcodeScanner = null;
-
+    // Works with PC webcams and phone cameras (back camera first); see js/pos-scanner.js.
     const scannerModalEL = document.getElementById('scannerModal');
-    scannerModalEL.addEventListener('shown.bs.modal', function () {
+    const scannerStatusEl = document.getElementById('scannerStatus');
+    const switchCameraBtn = document.getElementById('switchCameraBtn');
+
+    function setScannerStatus(message, type) {
+        // Scanned text is untrusted: always plain text, never HTML.
+        const span = document.createElement('span');
+        span.className = { success: 'text-success', danger: 'text-danger', warning: 'text-warning' }[type] || 'text-muted';
+        span.textContent = message;
+        scannerStatusEl.replaceChildren(span);
+    }
+
+    const posScanner = window.POSScanner
+        ? new POSScanner('reader', { onDecode: lookUpScannedCode, onStatus: setScannerStatus })
+        : null;
+
+    scannerModalEL.addEventListener('shown.bs.modal', async function () {
         // Phones only allow the camera on https:// pages: show the secure link instead of a blank scanner.
         const cameraHelp = typeof window.POSCameraHelp === 'function' ? window.POSCameraHelp() : null;
         if (cameraHelp) {
-            document.getElementById('scannerStatus').replaceChildren(cameraHelp);
+            scannerStatusEl.replaceChildren(cameraHelp);
             return;
         }
-        if (typeof Html5QrcodeScanner === 'undefined') {
-            document.getElementById('scannerStatus').textContent = 'The scanner could not load. Check the internet connection and reopen the scanner.';
+        if (!posScanner) {
+            setScannerStatus('The scanner could not load. Reload the page and try again.', 'danger');
             return;
         }
-        if (!html5QrcodeScanner) {
-            html5QrcodeScanner = new Html5QrcodeScanner(
-                "reader",
-                {
-                    fps: 10,
-                    // Scan box sized from the camera view, tall enough for a square QR code and wide enough for a
-                    // long barcode (a fixed 250×150 strip cut off the top and bottom of QR codes).
-                    qrbox: (viewWidth, viewHeight) => {
-                        const width = Math.max(50, Math.floor(viewWidth * 0.85));
-                        return { width, height: Math.max(50, Math.floor(Math.min(viewHeight * 0.8, width))) };
-                    },
-                    // Use the phone's built-in barcode reader when the browser has one (faster, better with 1-D barcodes).
-                    experimentalFeatures: { useBarCodeDetectorIfSupported: true }
-                },
-                /* verbose= */ false
-            );
-            html5QrcodeScanner.render(onScanSuccess, onScanFailure);
-        }
+        await posScanner.start();
+        switchCameraBtn.style.display = posScanner.canSwitch() ? '' : 'none';
     });
 
     scannerModalEL.addEventListener('hidden.bs.modal', function () {
-        if (html5QrcodeScanner) {
-            html5QrcodeScanner.clear().catch(error => {
-                console.error("Failed to clear scanner", error);
-            });
-            html5QrcodeScanner = null;
+        if (posScanner) posScanner.stop();
+    });
+
+    switchCameraBtn.addEventListener('click', () => posScanner && posScanner.switchCamera());
+
+    document.getElementById('scanPhotoInput').addEventListener('change', async function () {
+        const file = this.files && this.files[0];
+        this.value = '';
+        if (!file) return;
+        setScannerStatus('Reading the photo…', 'info');
+        try {
+            lookUpScannedCode(await POSScanner.scanFile(file));
+        } catch (e) {
+            setScannerStatus('No barcode or QR code was found in that photo. Try a sharper, closer photo.', 'danger');
         }
     });
 
-    let isScanning = false;
-    function onScanSuccess(decodedText, decodedResult) {
-        if (isScanning) return;
-        isScanning = true;
-        
-        // Scanned text is untrusted: show it as plain text, never as HTML.
-        const found = document.createElement('span');
-        found.className = 'text-success';
-        found.textContent = '✓ Found: ' + decodedText;
-        document.getElementById('scannerStatus').replaceChildren(found);
-        
-        // Query API
+    function lookUpScannedCode(decodedText) {
+        setScannerStatus('✓ Read: ' + decodedText + ' — looking it up…', 'success');
         fetch('api/get_product_by_barcode.php?barcode=' + encodeURIComponent(decodedText))
             .then(response => response.json())
             .then(data => {
                 if (data.success && data.product) {
                     processProductAdd(data.product);
-                    
-                    // Flash screen green or play a small sound? Just UI feedback is enough
-                    const myModal = bootstrap.Modal.getInstance(scannerModalEL);
-                    myModal.hide();
+                    bootstrap.Modal.getInstance(scannerModalEL).hide();
                 } else {
-                    const notFound = document.createElement('span');
-                    notFound.className = 'text-danger';
-                    notFound.textContent = '✗ ' + (data.message || 'Product not found');
-                    document.getElementById('scannerStatus').replaceChildren(notFound);
+                    setScannerStatus('✗ ' + (data.message || 'Product not found') + ' (' + decodedText + ')', 'danger');
+                    setTimeout(() => posScanner && posScanner.resume(), 1500);
                 }
-                setTimeout(() => isScanning = false, 1500);
             })
-            .catch(error => {
-                document.getElementById('scannerStatus').innerHTML = '<span class="text-danger"><i class="bi bi-x-circle"></i> Network error</span>';
-                setTimeout(() => isScanning = false, 1500);
+            .catch(() => {
+                setScannerStatus('✗ Network error — check the connection.', 'danger');
+                setTimeout(() => posScanner && posScanner.resume(), 1500);
             });
-    }
-
-    function onScanFailure(error) {
-        // handle scan failure, typically better to just ignore it unless we want to log
     }
 
     // Extracted product adding logic
@@ -714,7 +725,7 @@ include 'includes/head.php';
             return `
             <div class="invoice-item-row">
                 <div class="invoice-item-label">
-                    ${item.name}
+                    ${String(item.name ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]))}
                     <small>${isLow
                         ? '<span style="color:var(--accent-rose);"><i class="bi bi-exclamation-triangle"></i> low stock</span>'
                         : `<span style="color:var(--text-muted);">Stock: ${item.stock}</span>`}

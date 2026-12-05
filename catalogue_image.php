@@ -7,6 +7,7 @@
  * Thumbnails are resized once and cached in storage/catalogue_cache (not web-accessible).
  */
 
+define('POS_PUBLIC_PAGE', true); // robots rule set below (config/session.php)
 ob_start();
 require_once __DIR__ . '/config/session.php';
 require_once __DIR__ . '/includes/catalogue.php';
@@ -21,10 +22,11 @@ $stmt->execute([$id]);
 $product = $stmt->fetch();
 $path = $product ? catalogueImagePath($product['image']) : null;
 
-$visible = $product && $path && ($staff || (
-    catalogueSettings()['enabled'] && (int)$product['is_active'] === 1 && (int)$product['stock_quantity'] > 0
-));
+$public = $product && $path && catalogueSettings()['enabled']
+    && (int)$product['is_active'] === 1 && (int)$product['stock_quantity'] > 0;
+$visible = $public || ($product && $path && $staff);
 if (!$visible) {
+    header('X-Robots-Tag: noindex');
     http_response_code(404);
     exit;
 }
@@ -62,6 +64,7 @@ if ($size === 'thumb' && function_exists('imagecreatefromstring')) {
 header('Content-Type: ' . $mime);
 header('Content-Length: ' . filesize($serve));
 header('X-Content-Type-Options: nosniff');
-header('Cache-Control: ' . ($staff ? 'private' : 'public') . ', max-age=3600');
-header('X-Robots-Tag: noindex');
+header('Cache-Control: ' . ($public ? 'public' : 'private') . ', max-age=3600');
+// Photos of products on the public catalogue may appear in image search; anything else stays private.
+header('X-Robots-Tag: ' . ($public ? 'index' : 'noindex'));
 readfile($serve);

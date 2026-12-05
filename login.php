@@ -1,7 +1,10 @@
 <?php
+define('POS_PUBLIC_PAGE', true); // sign-in page may appear in search results (config/session.php)
 require_once 'config/database.php';
 require_once 'config/session.php';
 require_once 'config/rate_limiter.php';
+require_once 'includes/seo.php';
+seoRobotsHeader(true);
 
 if (isLoggedIn()) {
     header("Location: " . (($_SESSION['role'] ?? '') === 'cashier' ? 'create_invoice.php' : 'dashboard.php'));
@@ -86,9 +89,23 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Sign In — Classic POS</title>
-    <meta name="description" content="Sign in to your private Classic POS account.">
-    <meta name="robots" content="noindex, nofollow, noarchive, nosnippet">
+    <title>Sign In — Classic POS | AI-Driven Point of Sale &amp; Inventory</title>
+    <meta name="theme-color" content="#4f46e5">
+    <?php seoHeadTags([
+        'title' => 'Classic POS — AI-Driven Point of Sale & Inventory',
+        'description' => 'AI-driven point of sale for retail shops: barcode and QR checkout, inventory alerts, invoices, sales reports and forecasting. Staff sign in here.',
+        'path' => 'login.php',
+        'index' => true,
+        'json_ld' => [[
+            '@context' => 'https://schema.org',
+            '@type' => 'WebApplication',
+            'name' => 'Classic POS',
+            'url' => seoUrl('login.php'),
+            'applicationCategory' => 'BusinessApplication',
+            'operatingSystem' => 'Any (web browser, PC and phone)',
+            'description' => 'AI-driven point of sale with barcode and QR scanning, inventory management, invoicing, reports and sales forecasting.',
+        ]],
+    ]); ?>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.0/font/bootstrap-icons.css">

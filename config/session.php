@@ -1,5 +1,9 @@
 <?php
-header('X-Robots-Tag: noindex, nofollow, noarchive, nosnippet');
+// Staff pages stay out of search engines. Public pages (catalogue, sign-in, catalogue photos) define
+// POS_PUBLIC_PAGE before including this file and send their own robots rules (see includes/seo.php).
+if (!defined('POS_PUBLIC_PAGE')) {
+    header('X-Robots-Tag: noindex, nofollow, noarchive, nosnippet');
+}
 
 if (session_status() !== PHP_SESSION_ACTIVE) {
     ini_set('session.use_strict_mode', '1');
