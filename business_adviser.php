@@ -12,6 +12,10 @@ $extra_head = '<style>
     .adviser-list { padding-left:1.15rem; margin:0; color:var(--text-secondary); }
     .adviser-list li { margin:.45rem 0; }
     .adviser-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:1rem; }
+    .adviser-stat { border:1px solid var(--border-subtle); border-radius:.75rem; padding:.9rem; }
+    .adviser-stat-label { font-size:.8rem; font-weight:600; color:var(--text-muted); }
+    .adviser-stat .adviser-metric { font-size:1.3rem; margin:.25rem 0; }
+    details.adviser-section > summary { cursor:pointer; list-style:none; }
     .adviser-answer { min-height:120px; white-space:pre-wrap; line-height:1.65; color:var(--text-primary); }
     .adviser-sources a { display:block; overflow-wrap:anywhere; margin-top:.5rem; }
     .adviser-form label { color:var(--text-secondary); font-size:.85rem; font-weight:600; }
@@ -41,69 +45,93 @@ $extra_head = '<style>
                 </button>
             </div>
 
-            <div class="alert alert-info" role="status">
-                Advice is for decision support only. Review the records and verify costs, demand, and official requirements before acting.
-                The POS does not record expenses or transaction currencies, so net profit and verified cash flow are not available.
-            </div>
             <div id="adviserStatus" class="alert alert-warning" role="status" hidden></div>
 
-            <div class="adviser-grid mb-3" id="businessHealth">
-                <section class="adviser-section">
-                    <h2>Business Health Check</h2>
-                    <div class="adviser-subtitle">Current inventory position</div>
-                    <div class="adviser-metric mt-2" id="healthProducts">Loading…</div>
-                    <div class="adviser-note">Active products</div>
-                    <div class="adviser-note mt-2" id="healthStock"></div>
-                </section>
-                <section class="adviser-section">
-                    <h2>Sales and Profit Analysis</h2>
-                    <div class="adviser-subtitle">Recorded last 30 days</div>
-                    <div class="adviser-metric mt-2" id="salesRevenue">—</div>
-                    <div class="adviser-note" id="salesChange"></div>
-                    <div class="adviser-note mt-2" id="grossProfit"></div>
-                </section>
-                <section class="adviser-section">
-                    <h2>Smart Stock Adviser</h2>
-                    <div class="adviser-metric mt-2" id="lowStockCount">—</div>
-                    <div class="adviser-note">Active products at or below reorder level</div>
-                    <ul class="adviser-list mt-2" id="lowStockProducts"></ul>
-                </section>
-                <section class="adviser-section">
-                    <h2>Business Opportunities</h2>
-                    <div class="adviser-subtitle">Start with evidence already in your POS.</div>
-                    <ul class="adviser-list mt-2">
-                        <li>Review the listed low-stock items against recent demand and supplier lead times.</li>
-                        <li>Compare the current and previous 30-day sales periods before changing your range.</li>
-                        <li>Use the adviser below to research a small, reversible market test.</li>
-                    </ul>
-                </section>
-            </div>
-
-            <section class="adviser-section mb-3">
-                <h2>Sales and stock detail</h2>
-                <div class="row g-3">
-                    <div class="col-lg-6">
-                        <h3 class="h6">Top recorded sellers — last 30 days</h3>
-                        <ul class="adviser-list" id="topProducts"><li>Loading…</li></ul>
+            <section class="adviser-section mb-3" aria-labelledby="overviewTitle">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                    <h2 id="overviewTitle">Business overview</h2>
+                    <span class="badge fs-6 fw-normal" id="healthBadge">Loading…</span>
+                </div>
+                <div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+                    <span class="adviser-note me-auto" id="figuresScope">Counting all recorded sales.</span>
+                    <?php if (hasRole(['admin'])): ?>
+                        <button type="button" class="btn btn-sm btn-outline-danger" id="resetFigures"><i class="bi bi-arrow-counterclockwise"></i> Reset figures</button>
+                        <button type="button" class="btn btn-sm btn-outline-secondary" id="showAllFigures" hidden>Show all records</button>
+                        <button type="button" class="btn btn-sm btn-outline-dark" id="manageResetKey"><i class="bi bi-clock-history"></i> Reset history</button>
+                    <?php endif; ?>
+                </div>
+                <?php if (hasRole(['admin'])): ?>
+                <div id="keyPanel" class="border rounded p-3 mb-3" hidden>
+                    <h3 class="h6"><i class="bi bi-clock-history"></i> Reset history</h3>
+                    <div class="table-responsive"><table class="table table-sm mb-0">
+                        <thead><tr><th>When</th><th>Event</th><th>User</th><th>Reason</th><th class="text-end">Revenue before</th><th>IP</th></tr></thead>
+                        <tbody id="resetHistory"><tr><td colspan="6" class="text-muted">No resets recorded.</td></tr></tbody>
+                    </table></div>
+                    <button type="button" class="btn btn-secondary btn-sm mt-2" data-close-panel="keyPanel">Close</button>
+                </div>
+                <?php endif; ?>
+                <div class="adviser-grid">
+                    <div class="adviser-stat">
+                        <div class="adviser-stat-label">Total revenue</div>
+                        <div class="adviser-metric" id="ovRevenue">—</div>
+                        <div class="adviser-note" id="ovRevenueNote">All recorded sales</div>
                     </div>
-                    <div class="col-lg-6">
-                        <h3 class="h6">Important data limits</h3>
-                        <p class="adviser-note mb-1" id="currencyNote"></p>
-                        <p class="adviser-note mb-1">Gross-profit estimate uses today's saved product cost, not necessarily the cost at sale time, and excludes overhead.</p>
-                        <p class="adviser-note mb-0">No expenses ledger or cash-flow/payment history was found; net profit, cash flow, and exact unpaid invoice balances cannot be calculated.</p>
+                    <div class="adviser-stat">
+                        <div class="adviser-stat-label">Sales growth</div>
+                        <div class="adviser-metric" id="ovGrowth">—</div>
+                        <div class="adviser-note" id="ovGrowthNote">Last 30 days against the 30 before</div>
+                    </div>
+                    <div class="adviser-stat">
+                        <div class="adviser-stat-label">Total expenses</div>
+                        <div class="adviser-metric" id="ovExpenses">—</div>
+                        <div class="adviser-note">Not recorded in the POS yet</div>
+                    </div>
+                    <div class="adviser-stat">
+                        <div class="adviser-stat-label">Gross profit (est.)</div>
+                        <div class="adviser-metric" id="ovGross">—</div>
+                        <div class="adviser-note">Last 30 days, at today's saved costs</div>
+                    </div>
+                    <div class="adviser-stat">
+                        <div class="adviser-stat-label">Net profit</div>
+                        <div class="adviser-metric" id="ovNet">—</div>
+                        <div class="adviser-note">Needs expenses to be recorded</div>
+                    </div>
+                    <div class="adviser-stat">
+                        <div class="adviser-stat-label">Current stock value</div>
+                        <div class="adviser-metric" id="ovStock">—</div>
+                        <div class="adviser-note" id="ovStockNote">At selling price</div>
+                    </div>
+                    <div class="adviser-stat">
+                        <div class="adviser-stat-label">Outstanding payments</div>
+                        <div class="adviser-metric" id="ovOwed">—</div>
+                        <div class="adviser-note" id="ovOwedNote">Unpaid invoices</div>
+                    </div>
+                    <div class="adviser-stat">
+                        <div class="adviser-stat-label">Overall health</div>
+                        <div class="adviser-metric" id="ovHealth">—</div>
+                        <ul class="adviser-list small mt-1" id="ovHealthReasons"></ul>
                     </div>
                 </div>
             </section>
 
             <section class="adviser-section mb-3">
-                <h2>Zimbabwe Market Intelligence</h2>
-                <p class="adviser-subtitle mb-2">Ask about current prices, suppliers, regulations, trends, or local opportunities. For these topics the AI will use web search and show its clickable sources when available.</p>
-                <p class="adviser-note mb-0">Current web research requires a server-side OpenAI API key. Search results can be incomplete; verify important information with the original source, especially for tax and licensing.</p>
+                <h2>Stock and sales detail</h2>
+                <div class="row g-3">
+                    <div class="col-lg-6">
+                        <h3 class="h6">Low or out of stock</h3>
+                        <p class="adviser-note mb-1" id="stockSummary"></p>
+                        <ul class="adviser-list" id="lowStockProducts"><li>Loading…</li></ul>
+                    </div>
+                    <div class="col-lg-6">
+                        <h3 class="h6">Top sellers, last 30 days</h3>
+                        <ul class="adviser-list" id="topProducts"><li>Loading…</li></ul>
+                    </div>
+                </div>
             </section>
 
-            <section class="adviser-section mb-3">
-                <h2>Personalise your advice</h2>
-                <p class="adviser-subtitle">Optional details help tailor suggestions. This profile is shared by the users of this single-store POS database.</p>
+            <details class="adviser-section mb-3">
+                <summary class="h6 mb-0">Personalise your advice (optional)</summary>
+                <p class="adviser-subtitle mt-2">These details help tailor suggestions. The profile is shared by everyone using this POS.</p>
                 <form id="businessProfileForm" class="adviser-form">
                     <div class="row g-3">
                         <div class="col-md-4">
@@ -148,8 +176,7 @@ $extra_head = '<style>
                     <button class="btn btn-primary mt-3" type="submit" id="saveProfileButton">Save business profile</button>
                     <span class="ms-2 adviser-note" id="profileStatus" aria-live="polite"></span>
                 </form>
-            </section>
-
+            </details>
             <section class="adviser-section mb-4" id="askAdviser">
                 <h2>Ask the Business Adviser</h2>
                 <div class="adviser-quick-questions mb-3">
@@ -176,6 +203,6 @@ $extra_head = '<style>
 
     <?php include __DIR__ . '/includes/chatbot.php'; ?>
     <script src="js/chatbot.js"></script>
-    <script src="js/business_adviser.js"></script>
+    <script src="js/business_adviser.js?v=<?php echo filemtime(__DIR__ . '/js/business_adviser.js'); ?>"></script>
 </body>
 </html>

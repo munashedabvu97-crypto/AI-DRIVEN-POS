@@ -9,6 +9,108 @@ $db = $database->getConnection();
 $success_message = '';
 $error_message = '';
 
+/**
+ * Deletes one supplier, whatever is linked to it. Products are moved to $move_to_supplier
+ * (or left with no supplier when 0), purchase orders are kept with the supplier's name saved.
+ * Returns ['ok' => bool, 'message' => string].
+ */
+function deleteSupplierCompletely(PDO $db, int $supplier_id, int $move_to_supplier = 0): array
+{
+    $success_message = '';
+    $error_message = '';
+                        $countRefs = function (string $sql) use ($db, $supplier_id): int {
+            try {
+                $q = $db->prepare($sql);
+                $q->execute([':id' => $supplier_id]);
+                return (int)$q->fetchColumn();
+            } catch (PDOException $e) {
+                return 0; // table not present on this installation
+            }
+        };
+
+        try {
+            $stmt = $db->prepare("SELECT name FROM suppliers WHERE id = :id");
+            $stmt->execute([':id' => $supplier_id]);
+            $supplier = $stmt->fetch(PDO::FETCH_ASSOC);
+
+            if (!$supplier) {
+                $error_message = "Supplier not found.";
+            } elseif ($move_to_supplier === $supplier_id) {
+                $error_message = "Choose a different supplier to move the products to.";
+            } else {
+                // Every column in the database that points at suppliers.id (products, purchase orders, reorder rules, ...)
+                $refs = $db->query(
+                    "SELECT k.TABLE_NAME AS tbl, k.COLUMN_NAME AS col, c.COLUMN_TYPE AS coltype, c.IS_NULLABLE AS nullable
+                     FROM information_schema.KEY_COLUMN_USAGE k
+                     JOIN information_schema.COLUMNS c
+                       ON c.TABLE_SCHEMA = k.TABLE_SCHEMA AND c.TABLE_NAME = k.TABLE_NAME AND c.COLUMN_NAME = k.COLUMN_NAME
+                     WHERE k.TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_NAME = 'suppliers' AND k.REFERENCED_COLUMN_NAME = 'id'"
+                )->fetchAll(PDO::FETCH_ASSOC);
+
+                // Schema changes must happen before the transaction (MySQL commits them on its own).
+                $orderCount = $countRefs("SELECT COUNT(*) FROM purchase_orders WHERE supplier_id = :id");
+                if ($orderCount > 0) {
+                    $hasNameCol = (int)$db->query(
+                        "SELECT COUNT(*) FROM information_schema.COLUMNS
+                         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'purchase_orders' AND COLUMN_NAME = 'supplier_name'"
+                    )->fetchColumn();
+                    if (!$hasNameCol) {
+                        $db->exec("ALTER TABLE purchase_orders ADD COLUMN supplier_name VARCHAR(100) NULL AFTER supplier_id");
+                    }
+                }
+                foreach ($refs as $ref) {
+                    if ($ref['nullable'] === 'NO' && preg_match('/^[A-Za-z0-9_]+$/', $ref['tbl'] . $ref['col'])
+                        && $countRefs("SELECT COUNT(*) FROM `{$ref['tbl']}` WHERE `{$ref['col']}` = :id") > 0) {
+                        $db->exec("ALTER TABLE `{$ref['tbl']}` MODIFY `{$ref['col']}` {$ref['coltype']} NULL");
+                    }
+                }
+
+                $db->beginTransaction();
+                $productCount = $countRefs("SELECT COUNT(*) FROM products WHERE supplier_id = :id");
+                $note = '';
+                if ($productCount > 0 && $move_to_supplier > 0) {
+                    $dest = $db->prepare("SELECT name FROM suppliers WHERE id = :id");
+                    $dest->execute([':id' => $move_to_supplier]);
+                    $destName = $dest->fetchColumn();
+                    if ($destName === false) {
+                        throw new RuntimeException('The supplier chosen to receive the products no longer exists.');
+                    }
+                    $db->prepare("UPDATE products SET supplier_id = :new_id WHERE supplier_id = :old_id")
+                       ->execute([':new_id' => $move_to_supplier, ':old_id' => $supplier_id]);
+                    $note .= " {$productCount} product" . ($productCount === 1 ? ' was' : 's were') . " moved to '" . htmlspecialchars($destName) . "'.";
+                } elseif ($productCount > 0) {
+                    $note .= " {$productCount} product" . ($productCount === 1 ? ' now has' : 's now have') . " no supplier.";
+                }
+
+                if ($orderCount > 0) {
+                    // Keep the orders as history, remembering who the supplier was
+                    $db->prepare("UPDATE purchase_orders SET supplier_name = COALESCE(supplier_name, :name) WHERE supplier_id = :id")
+                       ->execute([':name' => $supplier['name'], ':id' => $supplier_id]);
+                    $note .= " {$orderCount} purchase order" . ($orderCount === 1 ? ' was' : 's were') . " kept as history under the supplier's name.";
+                }
+
+                // Unlink everything else that still points at this supplier
+                foreach ($refs as $ref) {
+                    if (preg_match('/^[A-Za-z0-9_]+$/', $ref['tbl'] . $ref['col'])) {
+                        $db->prepare("UPDATE `{$ref['tbl']}` SET `{$ref['col']}` = NULL WHERE `{$ref['col']}` = :id")
+                           ->execute([':id' => $supplier_id]);
+                    }
+                }
+                // Fallback for installations without foreign keys
+                $db->prepare("UPDATE products SET supplier_id = NULL WHERE supplier_id = :id")->execute([':id' => $supplier_id]);
+                $db->prepare("DELETE FROM suppliers WHERE id = :id")->execute([':id' => $supplier_id]);
+                $db->commit();
+                $success_message = "Supplier '" . htmlspecialchars($supplier['name']) . "' deleted." . $note;
+            }
+        } catch (Exception $e) {
+            if ($db->inTransaction()) {
+                $db->rollBack();
+            }
+            $error_message = "Error deleting supplier: " . htmlspecialchars($e->getMessage());
+        }
+    return ['ok' => $error_message === '', 'message' => $error_message !== '' ? $error_message : $success_message];
+}
+
 // Handle form submissions
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     if (!verifyCSRFToken($_POST['csrf_token'] ?? '')) {
@@ -73,7 +175,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 }
                 
                 $db->commit();
-                $success_message = "Supplier '{$name}' added successfully!" . (isset($_POST['also_add_location_sup']) ? " Also added as location." : "");
+                $success_message = "Supplier '" . htmlspecialchars($name) . "' added successfully!" . (isset($_POST['also_add_location_sup']) ? " Also added as location." : "");
             } catch (Exception $e) {
                 $db->rollback();
                 $error_message = "Error adding supplier: " . $e->getMessage();
@@ -112,50 +214,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
     }
     
     if ($_POST['action'] === 'delete_supplier' && isAdmin()) {
-        $supplier_id = (int)$_POST['supplier_id'];
-        $move_to_supplier = (int)$_POST['move_to_supplier'];
-        
-        try {
-            $db->beginTransaction();
-            
-            // Get supplier name for confirmation
-            $stmt = $db->prepare("SELECT name FROM suppliers WHERE id = :id");
-            $stmt->execute([':id' => $supplier_id]);
-            $supplier = $stmt->fetch(PDO::FETCH_ASSOC);
-            
-            if ($supplier) {
-                // Count products from this supplier
-                $stmt = $db->prepare("SELECT COUNT(*) as count FROM products WHERE supplier_id = :id");
-                $stmt->execute([':id' => $supplier_id]);
-                $product_count = $stmt->fetch(PDO::FETCH_ASSOC)['count'];
-                
-                if ($product_count > 0 && $move_to_supplier > 0) {
-                    // Move products to selected supplier
-                    $stmt = $db->prepare("UPDATE products SET supplier_id = :new_id WHERE supplier_id = :old_id");
-                    $stmt->execute([':new_id' => $move_to_supplier, ':old_id' => $supplier_id]);
-                    
-                    // Get destination supplier name
-                    $stmt = $db->prepare("SELECT name FROM suppliers WHERE id = :id");
-                    $stmt->execute([':id' => $move_to_supplier]);
-                    $dest_supplier = $stmt->fetch(PDO::FETCH_ASSOC);
-                    
-                    $success_message = "Moved {$product_count} products from '{$supplier['name']}' to '{$dest_supplier['name']}' and ";
-                }
-                
-                // Delete the supplier
-                $stmt = $db->prepare("DELETE FROM suppliers WHERE id = :id");
-                $stmt->execute([':id' => $supplier_id]);
-                
-                $success_message .= "deleted supplier '{$supplier['name']}'.";
-                $db->commit();
-            } else {
-                $error_message = "Supplier not found.";
+        $r = deleteSupplierCompletely($db, (int)($_POST['supplier_id'] ?? 0), (int)($_POST['move_to_supplier'] ?? 0));
+        if ($r['ok']) { $success_message = $r['message']; } else { $error_message = $r['message']; }
+    }
+
+    if ($_POST['action'] === 'bulk_delete_suppliers' && isAdmin()) {
+        $ids = array_values(array_unique(array_filter(array_map('intval', (array)($_POST['supplier_ids'] ?? [])))));
+        $moveTo = (int)($_POST['move_to_supplier'] ?? 0);
+        if (in_array($moveTo, $ids, true)) {
+            $error_message = 'The supplier chosen to receive the products is also selected for deletion. Choose another one.';
+        } elseif (!$ids) {
+            $error_message = 'Tick at least one supplier to delete.';
+        } else {
+            $done = 0; $failed = [];
+            foreach ($ids as $id) {
+                $r = deleteSupplierCompletely($db, $id, $moveTo);
+                if ($r['ok']) { $done++; } else { $failed[] = $r['message']; }
             }
-        } catch (Exception $e) {
-            if ($db->inTransaction()) {
-                $db->rollback();
+            if ($done) {
+                $success_message = "Deleted {$done} supplier" . ($done === 1 ? '' : 's') . '. '
+                    . ($moveTo > 0 ? 'Their products were moved to the chosen supplier.' : 'Their products now have no supplier.')
+                    . ' Any purchase orders were kept as history.';
             }
-            $error_message = "Error deleting supplier: " . $e->getMessage();
+            if ($failed) { $error_message = implode('<br>', $failed); }
         }
     }
     
@@ -284,6 +365,14 @@ $stmt = $db->query(
 );
 $categories = $stmt->fetchAll(PDO::FETCH_ASSOC);
 $uncategorised_count = (int)$db->query('SELECT COUNT(*) FROM products WHERE category_id IS NULL')->fetchColumn();
+
+// Which tab to open: the one the last action was on, or ?tab=suppliers / ?tab=locations
+$activeTab = $_GET['tab'] ?? 'categories';
+if (isset($_POST['action'])) {
+    if (strpos($_POST['action'], 'supplier') !== false) { $activeTab = 'suppliers'; }
+    elseif (strpos($_POST['action'], 'location') !== false) { $activeTab = 'locations'; }
+}
+if (!in_array($activeTab, ['categories', 'suppliers', 'locations'], true)) { $activeTab = 'categories'; }
 
 // Get all suppliers with product counts
 $stmt = $db->query("SELECT s.*, COUNT(p.id) as product_count 
@@ -714,7 +803,12 @@ try {
                 <div class="tab-pane fade" id="suppliers-pane" role="tabpanel">
                     <div class="card">
                         <div class="card-header">
-                            <h5 class="mb-0"><i class="bi bi-truck"></i> Manage Suppliers</h5>
+                            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2">
+                                <h5 class="mb-0"><i class="bi bi-truck"></i> Manage Suppliers</h5>
+                                <button type="button" class="btn btn-sm btn-primary" data-bs-toggle="modal" data-bs-target="#addSupplierModal">
+                                    <i class="bi bi-plus-lg me-1"></i> Add Supplier
+                                </button>
+                            </div>
                         </div>
                         <div class="card-body">
                             <?php if (empty($suppliers)): ?>
@@ -724,66 +818,67 @@ try {
                                 </div>
                             <?php else: ?>
                                 <div class="table-responsive">
+                                    <style>
+                                        #suppliersTable td, #suppliersTable th { vertical-align: middle; }
+                                        #suppliersTable td.sup-email { overflow-wrap: anywhere; }
+                                        #suppliersTable td.sup-phone { white-space: nowrap; }
+                                        #suppliersTable .sup-actions { white-space: nowrap; }
+                                        #suppliersTable .sup-actions .btn { padding: .3rem .65rem; font-size: .82rem; }
+                                    </style>
+                                    <form method="POST" id="bulkSupplierForm" onsubmit="return confirmBulkSupplierDelete();">
+                                    <input type="hidden" name="csrf_token" value="<?php echo generateCSRFToken(); ?>">
+                                    <input type="hidden" name="action" value="bulk_delete_suppliers">
+                                    <div class="d-flex flex-wrap align-items-center gap-2 mb-3 p-2 border rounded" id="bulkSupplierBar">
+                                        <span class="fw-semibold"><span id="bulkSupplierCount">0</span> selected</span>
+                                        <select name="move_to_supplier" id="bulkMoveTo" class="form-select form-select-sm" style="width:auto;max-width:320px;">
+                                            <option value="0">Products of deleted suppliers: keep with no supplier</option>
+                                            <?php foreach ($suppliers as $sup): ?>
+                                                <option value="<?php echo (int)$sup['id']; ?>">Products of deleted suppliers: move to <?php echo htmlspecialchars($sup['name']); ?></option>
+                                            <?php endforeach; ?>
+                                        </select>
+                                        <button type="submit" class="btn btn-sm btn-danger" id="bulkSupplierDelete" disabled>
+                                            <i class="bi bi-trash"></i> Delete selected
+                                        </button>
+                                    </div>
                                     <table class="table table-striped table-hover" id="suppliersTable">
                                         <thead class="table-dark">
                                             <tr>
-                                                <th>ID</th>
+                                                <th style="width:42px;"><input type="checkbox" class="form-check-input" id="supSelectAll" title="Select all suppliers"></th>
                                                 <th>Name</th>
+                                                <th>Actions</th>
                                                 <th>Contact Person</th>
                                                 <th>Email</th>
                                                 <th>Phone</th>
                                                 <th>Products</th>
-                                                <th>Actions</th>
                                             </tr>
                                         </thead>
                                         <tbody>
-                                            <?php foreach ($suppliers as $supplier): ?>
+                                            <?php foreach ($suppliers as $supplier):
+                                                $supArgs = htmlspecialchars(json_encode([(int)$supplier['id'], $supplier['name'], $supplier['contact_person'] ?? '', $supplier['email'] ?? '', $supplier['phone'] ?? '', $supplier['address'] ?? '']), ENT_QUOTES, 'UTF-8');
+                                                $delArgs = htmlspecialchars(json_encode([(int)$supplier['id'], $supplier['name'], (int)$supplier['product_count']]), ENT_QUOTES, 'UTF-8');
+                                            ?>
                                                 <tr>
-                                                    <td><?php echo $supplier['id']; ?></td>
-                                                    <td>
-                                                        <strong><?php echo htmlspecialchars($supplier['name']); ?></strong>
+                                                    <td><input type="checkbox" class="form-check-input sup-check" name="supplier_ids[]" value="<?php echo (int)$supplier['id']; ?>" data-name="<?php echo htmlspecialchars($supplier['name']); ?>"></td>
+                                                    <td><strong><?php echo htmlspecialchars($supplier['name']); ?></strong></td>
+                                                    <td class="sup-actions">
+                                                        <button type="button" class="btn btn-sm btn-outline-primary me-1" title="Edit this supplier (fix typing errors)"
+                                                                onclick="editSupplier.apply(null, <?php echo $supArgs; ?>)">
+                                                            <i class="bi bi-pencil-square"></i> Edit
+                                                        </button>
+                                                        <button type="button" class="btn btn-sm btn-outline-danger" title="Delete this supplier"
+                                                                onclick="showDeleteSupplierModal.apply(null, <?php echo $delArgs; ?>)">
+                                                            <i class="bi bi-trash"></i> Delete
+                                                        </button>
                                                     </td>
                                                     <td><?php echo htmlspecialchars($supplier['contact_person'] ?? ''); ?></td>
-                                                    <td><?php echo htmlspecialchars($supplier['email'] ?? ''); ?></td>
-                                                    <td><?php echo htmlspecialchars($supplier['phone'] ?? ''); ?></td>
-                                                    <td>
-                                                        <span class="badge bg-success"><?php echo $supplier['product_count']; ?> products</span>
-                                                    </td>
-                                                    <td>
-                                                        <?php if (isAdmin()): ?>
-                                                            <div class="action-buttons">
-                                                                <button class="btn btn-icon" 
-                                                                        title="Edit Supplier"
-                                                                        onclick="editSupplier(<?php echo $supplier['id']; ?>, '<?php echo htmlspecialchars($supplier['name']); ?>', '<?php echo htmlspecialchars($supplier['contact_person'] ?? ''); ?>', '<?php echo htmlspecialchars($supplier['email'] ?? ''); ?>', '<?php echo htmlspecialchars($supplier['phone'] ?? ''); ?>', '<?php echo htmlspecialchars($supplier['address'] ?? ''); ?>')">
-                                                                    <i class="bi bi-pencil"></i>
-                                                                </button>
-                                                                
-                                                                <?php if ($supplier['product_count'] == 0): ?>
-                                                                    <form method="POST" style="display: inline;">
-                                                                        <input type="hidden" name="csrf_token" value="<?php echo generateCSRFToken(); ?>">
-                                                                        <input type="hidden" name="action" value="delete_supplier">
-                                                                        <input type="hidden" name="supplier_id" value="<?php echo $supplier['id']; ?>">
-                                                                        <input type="hidden" name="move_to_supplier" value="0">
-                                                                        <button type="submit" class="btn btn-icon btn-danger-hover" 
-                                                                                title="Delete Supplier"
-                                                                                onclick="return confirm('Delete this supplier? This action cannot be undone.')">
-                                                                            <i class="bi bi-trash"></i>
-                                                                        </button>
-                                                                    </form>
-                                                                <?php else: ?>
-                                                                    <button class="btn btn-icon btn-danger-hover" 
-                                                                            title="Delete Supplier"
-                                                                            onclick="showDeleteSupplierModal(<?php echo $supplier['id']; ?>, '<?php echo htmlspecialchars($supplier['name']); ?>', <?php echo $supplier['product_count']; ?>)">
-                                                                        <i class="bi bi-trash"></i>
-                                                                    </button>
-                                                                <?php endif; ?>
-                                                            </div>
-                                                        <?php endif; ?>
-                                                    </td>
+                                                    <td class="sup-email"><?php echo htmlspecialchars($supplier['email'] ?? ''); ?></td>
+                                                    <td class="sup-phone"><?php echo htmlspecialchars($supplier['phone'] ?? ''); ?></td>
+                                                    <td><span class="badge bg-success"><?php echo (int)$supplier['product_count']; ?> products</span></td>
                                                 </tr>
                                             <?php endforeach; ?>
                                         </tbody>
                                     </table>
+                                    </form>
                                 </div>
                             <?php endif; ?>
                         </div>
@@ -1035,28 +1130,27 @@ try {
                         <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
                     </div>
                     <div class="modal-body">
-                        <div class="alert alert-warning">
-                            <i class="bi bi-exclamation-triangle"></i>
-                            <strong>Warning:</strong> This supplier has <span id="delete_supplier_product_count"></span> products.
-                        </div>
-                        
-                        <p>Supplier: <strong id="delete_supplier_name"></strong></p>
-                        <p>You must move the products to another supplier before deletion:</p>
-                        
-                        <div class="mb-3">
-                            <label class="form-label">Move products to:</label>
-                            <select name="move_to_supplier" class="form-select" required>
-                                <option value="">Select destination supplier...</option>
+                        <p>Delete supplier <strong id="delete_supplier_name"></strong>? This cannot be undone.</p>
+                        <div id="delete_supplier_products_block">
+                            <div class="alert alert-warning">
+                                <i class="bi bi-exclamation-triangle"></i>
+                                This supplier is linked to <strong id="delete_supplier_product_count"></strong> product(s). The products are kept.
+                            </div>
+                            <div class="mb-3">
+                                <label class="form-label">What should happen to those products?</label>
+                                <select name="move_to_supplier" class="form-select">
+                                <option value="0">Keep them with no supplier</option>
                                 <?php foreach ($suppliers as $sup): ?>
-                                    <option value="<?php echo $sup['id']; ?>"><?php echo htmlspecialchars($sup['name']); ?></option>
+                                    <option value="<?php echo $sup['id']; ?>">Move them to <?php echo htmlspecialchars($sup['name']); ?></option>
                                 <?php endforeach; ?>
-                            </select>
+                                </select>
+                            </div>
                         </div>
                     </div>
                     <div class="modal-footer d-flex justify-content-end gap-2">
                         <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
                         <button type="submit" class="btn btn-danger">
-                            <i class="bi bi-trash"></i> Move Products & Delete Supplier
+                            <i class="bi bi-trash"></i> Delete Supplier
                         </button>
                     </div>
                 </form>
@@ -1160,9 +1254,40 @@ try {
                 });
             });
             
-            // Initialize with categories tab
-            updateActionButtons('categories');
+            // Open the tab the last action was on (or ?tab=...)
+            const startTab = <?php echo json_encode($activeTab); ?>;
+            const startBtn = document.querySelector('.nav-link[data-tab-name="' + startTab + '"]');
+            if (startBtn && startTab !== 'categories') { bootstrap.Tab.getOrCreateInstance(startBtn).show(); }
+            updateActionButtons(startTab);
         });
+
+        // Bulk supplier selection
+        document.addEventListener('DOMContentLoaded', function () {
+            const all = document.getElementById('supSelectAll');
+            if (!all) return;
+            const boxes = () => Array.from(document.querySelectorAll('.sup-check'));
+            const refresh = () => {
+                const ticked = boxes().filter(b => b.checked);
+                document.getElementById('bulkSupplierCount').textContent = ticked.length;
+                document.getElementById('bulkSupplierDelete').disabled = ticked.length === 0;
+                all.checked = ticked.length > 0 && ticked.length === boxes().length;
+                all.indeterminate = ticked.length > 0 && ticked.length < boxes().length;
+                const ids = ticked.map(b => b.value);
+                const move = document.getElementById('bulkMoveTo');
+                Array.from(move.options).forEach(o => { o.hidden = ids.includes(o.value); });
+                if (ids.includes(move.value)) move.value = '0';
+            };
+            all.addEventListener('change', () => { boxes().forEach(b => b.checked = all.checked); refresh(); });
+            boxes().forEach(b => b.addEventListener('change', refresh));
+            refresh();
+        });
+
+        function confirmBulkSupplierDelete() {
+            const names = Array.from(document.querySelectorAll('.sup-check:checked')).map(b => b.dataset.name);
+            if (!names.length) return false;
+            const shown = names.slice(0, 10).join('\n• ') + (names.length > 10 ? '\n…and ' + (names.length - 10) + ' more' : '');
+            return confirm('Delete these ' + names.length + ' supplier(s)? This cannot be undone.\n\n• ' + shown);
+        }
 
         function editSupplier(id, name, contactPerson, email, phone, address) {
             document.getElementById('edit_supplier_id').value = id;
@@ -1180,15 +1305,17 @@ try {
             document.getElementById('delete_supplier_id').value = id;
             document.getElementById('delete_supplier_name').textContent = name;
             document.getElementById('delete_supplier_product_count').textContent = productCount;
+            document.getElementById('delete_supplier_products_block').style.display = productCount > 0 ? '' : 'none';
             
             // Remove the supplier being deleted from the dropdown
             const select = document.querySelector('#deleteSupplierModal select[name="move_to_supplier"]');
+            select.value = '0';
             const options = select.querySelectorAll('option');
             options.forEach(option => {
                 if (option.value == id) {
                     option.style.display = 'none';
                 } else {
-                    option.style.display = 'block';
+                    option.style.display = '';
                 }
             });
             

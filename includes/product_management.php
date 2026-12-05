@@ -12,6 +12,23 @@
  */
 
 require_once __DIR__ . '/../config/inventory.php';
+require_once __DIR__ . '/../config/barcode.php';
+
+/**
+ * Refuses a barcode another product already has, including the same number written with more or
+ * fewer leading zeros (a 12-digit box scan of a product stored as a 14-digit GTIN).
+ */
+function assertBarcodeAvailable(PDO $db, ?string $barcode, ?int $productId = null): void
+{
+    if ($barcode === null) {
+        return;
+    }
+    $other = posFindProductByBarcode($db, $barcode, $productId);
+    if ($other) {
+        throw new InvalidArgumentException('Barcode ' . $barcode . ' already belongs to "' . $other['product_name'] . '"'
+            . ((int)$other['is_active'] === 1 ? '' : ' (archived — restore it instead of adding it again)') . '.');
+    }
+}
 
 /** Only administrators may change product records. */
 function canManageProducts(): bool
@@ -263,6 +280,7 @@ function handleProductManagementPost(PDO $db, FileHandler $fileHandler, RateLimi
                 if ($input['barcode'] === null) {
                     $input['barcode'] = generateUniqueBarcode($db);
                 }
+                assertBarcodeAvailable($db, $input['barcode']);
                 $pendingUploadedImage = productUploadedImage($fileHandler);
 
                 $db->beginTransaction();
@@ -295,6 +313,7 @@ function handleProductManagementPost(PDO $db, FileHandler $fileHandler, RateLimi
             case 'update': {
                 $productId = productIdFromPost();
                 $input = validateProductForm($_POST, $db, true);
+                assertBarcodeAvailable($db, $input['barcode'], $productId);
                 $stmt = $db->prepare('SELECT image FROM products WHERE id = ?');
                 $stmt->execute([$productId]);
                 $current = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -424,6 +443,66 @@ function handleProductManagementPost(PDO $db, FileHandler $fileHandler, RateLimi
                 }
                 $_POST['return_to'] = '';
                 header('Location: ' . productReturnUrl() . 'success=' . urlencode('"' . $product['product_name'] . '" was permanently deleted.'));
+                exit();
+            }
+
+            case 'purge_permanently': {
+                // Permanent deletion of ONE archived product, including its sales/purchase/stock history.
+                // The admin must type the product's exact name, which is checked here, not only in the browser.
+                $productId = productIdFromPost();
+                $typed = trim(is_string($_POST['confirm_name'] ?? null) ? $_POST['confirm_name'] : '');
+                $stmt = $db->prepare('SELECT product_name FROM products WHERE id = ?');
+                $stmt->execute([$productId]);
+                $name = $stmt->fetchColumn();
+                if ($name === false) {
+                    throw new RuntimeException('Product not found. It may already have been deleted.');
+                }
+                if ($typed !== $name) {
+                    throw new InvalidArgumentException('The name did not match. Type "' . $name . '" exactly to delete it.');
+                }
+                $db->beginTransaction();
+                $result = purgeArchivedProduct($db, $productId, productBackupDir());
+                productAuditLog($db, $userId, 'product_purged', 'Permanently deleted archived product "' . $name . '" (ID ' . $productId . ')'
+                    . '. Backup: ' . basename($result['backup_file']) . '. History unlinked: ' . json_encode($result['history_unlinked']));
+                $db->commit();
+                if (!empty($result['image'])) {
+                    $fileHandler->deleteFile($result['image']);
+                }
+                header('Location: ' . productReturnUrl() . 'success=' . urlencode('"' . $name . '" was permanently deleted. A backup was saved in the backups folder.'));
+                exit();
+            }
+
+            case 'purge_bulk':
+            case 'purge_all_archived': {
+                // Permanent deletion of several archived products at once: all succeed or none do.
+                // purge_all_archived takes every archived product, whatever page or filter is showing.
+                if (trim((string)($_POST['confirm_text'] ?? '')) !== 'DELETE') {
+                    throw new InvalidArgumentException('Type DELETE in the box to confirm permanent deletion.');
+                }
+                if ($action === 'purge_all_archived') {
+                    $ids = array_map('intval', $db->query('SELECT id FROM products WHERE is_active = 0 ORDER BY id')->fetchAll(PDO::FETCH_COLUMN));
+                    if (!$ids) {
+                        throw new InvalidArgumentException('There are no archived products to delete.');
+                    }
+                } else {
+                    $ids = validatePostedProductIds($_POST['product_ids'] ?? null);
+                }
+                $db->beginTransaction();
+                $images = [];
+                $names = [];
+                foreach ($ids as $id) {
+                    $result = purgeArchivedProduct($db, $id, productBackupDir());
+                    $names[] = $result['product_name'];
+                    if (!empty($result['image'])) {
+                        $images[] = $result['image'];
+                    }
+                }
+                productAuditLog($db, $userId, 'product_purged_bulk', count($ids) . ' archived product(s) permanently deleted: ' . implode(', ', $names));
+                $db->commit();
+                foreach ($images as $image) {
+                    $fileHandler->deleteFile($image);
+                }
+                header('Location: ' . productReturnUrl() . 'success=' . urlencode(count($ids) . ' archived product(s) permanently deleted. Backups were saved in the backups folder.'));
                 exit();
             }
 

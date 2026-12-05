@@ -37,38 +37,64 @@
         list.appendChild(item);
     }
 
+    function setText(id, text) {
+        document.getElementById(id).textContent = text;
+    }
+
     function displayMetrics(metrics) {
         const currency = metrics.currency || 'USD';
         const inventory = metrics.inventory;
         const sales = metrics.sales;
-        const profit = metrics.gross_profit;
+        const o = metrics.overview;
 
-        document.getElementById('healthProducts').textContent = inventory.active_products.toLocaleString();
-        document.getElementById('healthStock').textContent = inventory.active_products === 0
-            ? 'No active products are currently available for sale. Historical sales do not describe current sellable inventory.'
-            : `${inventory.units_in_stock.toLocaleString()} units in stock · ${inventory.low_stock_products} low stock · ${inventory.out_of_stock_products} out of stock`;
-        document.getElementById('salesRevenue').textContent = formatAmount(sales.revenue_last_30_days, currency);
-        document.getElementById('salesChange').textContent = sales.revenue_change_percent === null
-            ? `No previous 30-day revenue baseline is available. Latest recorded sale: ${sales.latest_sale || 'not available'}.`
-            : `${sales.revenue_change_percent >= 0 ? 'Up' : 'Down'} ${Math.abs(sales.revenue_change_percent).toFixed(1)}% compared with the previous 30 days. Latest sale: ${sales.latest_sale || 'not available'}.`;
-        if (profit.estimated_last_30_days === null) {
-            document.getElementById('grossProfit').textContent = profit.estimated_all_time === null
-                ? 'Estimated gross profit unavailable: no sold units have a recorded cost.'
-                : `No recent sold units have cost data. Estimated all-time gross profit: ${formatAmount(profit.estimated_all_time, currency)} across ${profit.units_with_cost_data.toLocaleString()} units with current cost data.`;
-        } else {
-            const comparison = profit.change_percent === null
-                ? 'No positive previous-period gross-profit baseline is available.'
-                : `${profit.change_percent >= 0 ? 'Up' : 'Down'} ${Math.abs(profit.change_percent).toFixed(1)}% from the previous 30 days.`;
-            document.getElementById('grossProfit').textContent =
-                `Estimated gross profit last 30 days: ${formatAmount(profit.estimated_last_30_days, currency)} (${comparison}) Estimated all-time: ${formatAmount(profit.estimated_all_time, currency)}.`;
-        }
-        document.getElementById('lowStockCount').textContent = inventory.low_stock_products.toLocaleString();
-        document.getElementById('currencyNote').textContent = metrics.currency_note;
+        const since = o.counts_from;
+        setText('figuresScope', since
+            ? `Counting sales from ${new Date(since.replace(' ', 'T')).toLocaleString()}. Earlier records are kept.`
+            : 'Counting all recorded sales.');
+        const showAll = document.getElementById('showAllFigures');
+        if (showAll) showAll.hidden = !since;
 
+        setText('ovRevenue', formatAmount(o.total_revenue, currency));
+        if (document.getElementById('ovRevenueNote')) setText('ovRevenueNote', since ? 'Sales since the last reset' : 'All recorded sales');
+        setText('ovGrowth', o.sales_growth_percent === null
+            ? 'Not available'
+            : `${o.sales_growth_percent >= 0 ? '+' : '−'}${Math.abs(o.sales_growth_percent).toFixed(1)}%`);
+        setText('ovGrowthNote', o.sales_growth_percent === null
+            ? `No sales in the 30 days before. Last 30 days: ${formatAmount(o.revenue_last_30_days, currency)}.`
+            : `Last 30 days: ${formatAmount(o.revenue_last_30_days, currency)}, against the 30 before.`);
+        setText('ovExpenses', 'Not recorded');
+        setText('ovGross', o.gross_profit_last_30_days === null ? 'Not available' : formatAmount(o.gross_profit_last_30_days, currency));
+        setText('ovNet', 'Not available');
+        setText('ovStock', formatAmount(o.stock_value_retail, currency));
+        setText('ovStockNote', `At cost: ${formatAmount(o.stock_value_cost, currency)} · ${inventory.units_in_stock.toLocaleString()} units`);
+
+        const owed = o.outstanding_payments;
+        setText('ovOwed', formatAmount(owed.amount, currency));
+        let owedNote = `${owed.unpaid_invoices.toLocaleString()} unpaid invoice(s)`;
+        if (owed.partial_invoices > 0) owedNote += `, plus ${owed.partial_invoices} part-paid (amount not recorded)`;
+        setText('ovOwedNote', owedNote);
+
+        const health = o.health;
+        setText('ovHealth', health.rating);
+        setText('healthBadge', health.rating);
+        const badge = document.getElementById('healthBadge');
+        badge.className = 'badge fs-6 fw-normal ' + ({
+            'Healthy': 'text-bg-success',
+            'Watch': 'text-bg-warning',
+            'At risk': 'text-bg-danger'
+        }[health.rating] || 'text-bg-secondary');
+        const reasons = document.getElementById('ovHealthReasons');
+        reasons.replaceChildren();
+        [...health.risks, ...health.watch].forEach((text) => appendListItem(reasons, text));
+        if (!reasons.children.length) appendListItem(reasons, 'Sales, stock and payments look in order.');
+
+        setText('stockSummary', inventory.active_products === 0
+            ? 'No active products are for sale yet.'
+            : `${inventory.low_stock_products} low on stock, ${inventory.out_of_stock_products} out of stock.`);
         const lowStockList = document.getElementById('lowStockProducts');
         lowStockList.replaceChildren();
         if (metrics.low_stock_products.length === 0) {
-            appendListItem(lowStockList, 'No active products are currently at or below their reorder level.');
+            appendListItem(lowStockList, 'Nothing is at or below its reorder level.');
         } else {
             metrics.low_stock_products.forEach(product => {
                 appendListItem(lowStockList, `${product.product_name}: ${product.stock_quantity} in stock (reorder at ${product.reorder_level})`);
@@ -78,12 +104,12 @@
         const topProducts = document.getElementById('topProducts');
         topProducts.replaceChildren();
         if (metrics.top_products_last_30_days.length === 0) {
-            appendListItem(topProducts, 'No product sales were recorded in the last 30 days.');
+            appendListItem(topProducts, 'No sales were recorded in the last 30 days.');
         } else {
             metrics.top_products_last_30_days.forEach(product => {
                 appendListItem(
                     topProducts,
-                    `${product.product_name}: ${Number(product.units_sold).toLocaleString()} units; ${formatAmount(product.recorded_revenue, currency)} recorded revenue; ${product.stock_quantity} in stock`
+                    `${product.product_name}: ${Number(product.units_sold).toLocaleString()} units, ${formatAmount(product.recorded_revenue, currency)}`
                 );
             });
         }
@@ -108,6 +134,7 @@
             const payload = await response.json();
             if (!response.ok) throw new Error(payload.error || 'Could not load the adviser dashboard.');
             displayMetrics(payload.metrics);
+            if (payload.reset_security) renderResetSecurity(payload.reset_security);
             fillProfile(payload.profile);
             const notices = [];
             if (!payload.openai_configured) {
@@ -181,6 +208,7 @@
         const answer = document.getElementById('adviserAnswer');
         const questionInput = document.getElementById('adviserQuestion');
         answerArea.hidden = false;
+        answer.classList.remove('text-danger');
         answer.textContent = 'Preparing advice from the authorised POS summary…';
         displaySources([]);
         showStatus('', false);
@@ -193,6 +221,7 @@
             });
             const payload = await response.json();
             if (!response.ok) throw new Error(payload.error || 'The adviser could not answer this question.');
+            answer.classList.remove('text-danger');
             answer.textContent = formatAnswerText(payload.answer);
             const sources = Array.isArray(payload.sources) ? payload.sources : [];
             displaySources(sources);
@@ -202,8 +231,9 @@
                 showStatus('This answer uses POS aggregates and general guidance; no live web search was needed.', false);
             }
         } catch (error) {
-            answer.textContent = '';
-            showStatus(error.message || 'The adviser could not answer this question.', true);
+            // Show the reason right under the question, where the user is looking
+            answer.textContent = error.message || 'The adviser could not answer this question.';
+            answer.classList.add('text-danger');
         } finally {
             asking = false;
             button.disabled = false;
@@ -225,6 +255,72 @@
         });
     });
     document.getElementById('refreshAdviser').addEventListener('click', loadDashboard);
+
+    // ---- Reset figures (no secret key) ---------------------------------------------------
+    async function postAction(body) {
+        const response = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
+            body: JSON.stringify(body)
+        });
+        const payload = await response.json();
+        if (!response.ok) throw new Error(payload.error || 'The request failed.');
+        return payload;
+    }
+
+    const eventLabels = {
+        reset: 'Figures reset', show_all: 'Show all records', sale_deleted: 'Sales deleted',
+        reset_failed: 'Wrong key (reset)', key_created: 'Key created', key_changed: 'Key changed',
+        key_change_failed: 'Wrong password/key (key change)', locked: 'Locked (too many attempts)',
+        sale_delete_failed: 'Wrong key (delete sales)', key_recovered: 'Forgotten key reset', key_recovery_failed: 'Wrong login password (key reset)'
+    };
+
+    function renderResetSecurity(sec) {
+        const body = document.getElementById('resetHistory');
+        if (!body || !sec) return;
+        body.textContent = '';
+        if (!sec.history.length) {
+            const tr = document.createElement('tr');
+            const td = document.createElement('td');
+            td.colSpan = 6; td.className = 'text-muted'; td.textContent = 'No resets recorded.';
+            tr.appendChild(td); body.appendChild(tr);
+        }
+        sec.history.forEach(h => {
+            const tr = document.createElement('tr');
+            [new Date(h.created_at.replace(' ', 'T')).toLocaleString(), eventLabels[h.event] || h.event, h.username || '—',
+             h.reason || '', h.revenue_before === null ? '' : Number(h.revenue_before).toFixed(2), h.ip_address || '']
+                .forEach((text, i) => {
+                    const td = document.createElement('td');
+                    td.textContent = text;
+                    if (i === 4) td.className = 'text-end';
+                    tr.appendChild(td);
+                });
+            body.appendChild(tr);
+        });
+    }
+
+    const togglePanel = (id, show) => { const el = document.getElementById(id); if (el) el.hidden = !show; };
+    document.querySelectorAll('[data-close-panel]').forEach(b => b.addEventListener('click', () => togglePanel(b.dataset.closePanel, false)));
+
+    document.getElementById('manageResetKey')?.addEventListener('click', () => {
+        const panel = document.getElementById('keyPanel');
+        togglePanel('keyPanel', panel.hidden);
+    });
+
+    document.getElementById('resetFigures')?.addEventListener('click', async () => {
+        if (!confirm('Reset the figures? The overview will count sales from now on. Past sales are kept, and you can bring them back with "Show all records".')) return;
+        showStatus('', false);
+        try { showStatus((await postAction({ action: 'reset_figures' })).message, false); }
+        catch (error) { showStatus(error.message, true); }
+        await loadDashboard();
+    });
+
+    document.getElementById('showAllFigures')?.addEventListener('click', async () => {
+        if (!confirm('Count all recorded sales again?')) return;
+        try { showStatus((await postAction({ action: 'show_all_figures' })).message, false); }
+        catch (error) { showStatus(error.message, true); }
+        await loadDashboard();
+    });
 
     loadDashboard();
 })();

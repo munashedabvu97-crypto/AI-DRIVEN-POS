@@ -1,5 +1,6 @@
 <?php
 header('X-Robots-Tag: noindex, nofollow, noarchive, nosnippet');
+require_once __DIR__ . '/stock_status.php';
 
 if (session_status() !== PHP_SESSION_ACTIVE) {
     ini_set('session.use_strict_mode', '1');
@@ -51,6 +52,15 @@ function sessionAccountStillValid(): bool
         if (!$account || !empty($account['deleted_at']) || (($account['status'] ?? 'active') !== 'active')) {
             return false;
         }
+        // Sign the user out everywhere once their password has been changed by someone else.
+        $pw = $db->prepare('SELECT password FROM users WHERE id = ?');
+        $pw->execute([$_SESSION['user_id']]);
+        $fingerprint = substr(hash('sha256', (string)$pw->fetchColumn()), 0, 16);
+        if (!isset($_SESSION['pw_fp'])) {
+            $_SESSION['pw_fp'] = $fingerprint;
+        } elseif (!hash_equals($_SESSION['pw_fp'], $fingerprint)) {
+            return false;
+        }
         $_SESSION['account_checked_at'] = time();
     } catch (Throwable $e) {
         error_log('Session account check failed: ' . $e->getMessage());
@@ -61,6 +71,12 @@ function sessionAccountStillValid(): bool
 function requireLogin() {
     if (!isLoggedIn()) {
         header("Location: login.php");
+        exit();
+    }
+    // A user given a temporary password must choose their own before using anything else.
+    if (!empty($_SESSION['must_change_password'])
+        && !in_array(basename($_SERVER['PHP_SELF'] ?? ''), ['change_own_password.php', 'logout.php'], true)) {
+        header('Location: change_own_password.php');
         exit();
     }
 }

@@ -98,7 +98,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'creat
                 throw new InvalidArgumentException('Choose a valid payment status.');
             }
             $paymentMethod = $_POST['payment_method'] ?? '';
-            if (!in_array($paymentMethod, ['', 'cash', 'card', 'bank_transfer', 'gcash', 'paymaya'], true)) {
+            if (!in_array($paymentMethod, ['', 'cash', 'card', 'bank_transfer', 'ecocash', 'gcash', 'paymaya'], true)) {
                 throw new InvalidArgumentException('Choose a valid payment method.');
             }
 
@@ -228,6 +228,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'creat
                 error_log('Invoice customer profile update failed: ' . $ce->getMessage());
             }
 
+            // A sale made from an accepted quotation marks that quotation as converted, in the same transaction.
+            $quoteId = filter_var($_POST['quotation_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            if ($quoteId !== false) {
+                $quoteStmt = $db->prepare("UPDATE quotations SET status = 'converted', converted_invoice_id = ?
+                                           WHERE id = ? AND status IN ('sent', 'accepted') AND valid_until >= CURDATE()");
+                $quoteStmt->execute([(int)$invoice_id, (int)$quoteId]);
+                if ($quoteStmt->rowCount() !== 1) {
+                    throw new RuntimeException('This quotation was already converted, declined, or has expired.');
+                }
+            }
+
             $db->commit();
             header("Location: view_invoice.php?id=$invoice_id&success=" . urlencode("Invoice $invoice_number created successfully!"));
             exit();
@@ -243,6 +254,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'creat
                 : 'The invoice could not be created. Please check the details and try again.';
         }
     }
+}
+
+// Sales are made at Checkout. Opening this page any other way, or a failed save, goes there;
+// a failed save sends the reason back so the cart can be restored from this browser.
+if ($_SERVER['REQUEST_METHOD'] !== 'POST' || $error !== null) {
+    header('Location: checkout.php' . ($error !== null ? '?error=' . urlencode($error) : ''));
+    exit();
 }
 
 // Get products for selection
@@ -444,7 +462,7 @@ include 'includes/head.php';
                             <div class="card-header d-flex justify-content-between align-items-center">
                                 <h5 class="mb-0"><i class="bi bi-cart3"></i> Invoice Items</h5>
                                 <div class="d-flex gap-2">
-                                    <button type="button" class="btn btn-outline-info btn-sm" data-bs-toggle="modal" data-bs-target="#scannerModal" id="openScannerBtn">
+                                    <button type="button" class="btn btn-info btn-sm" onclick="invoiceScan()" id="openScannerBtn" title="Scan product barcodes with the phone camera">
                                         <i class="bi bi-upc-scan"></i> Scan
                                     </button>
                                     <button type="button" class="btn btn-primary btn-sm" data-bs-toggle="modal" data-bs-target="#addProductModal">
@@ -510,11 +528,7 @@ include 'includes/head.php';
                                     </small>
                                 </div>
                                 <div class="d-flex align-items-center gap-3">
-                                    <?php if ($product['stock_quantity'] > 0): ?>
-                                    <span class="badge badge-soft-success"><?php echo $product['stock_quantity']; ?> in stock</span>
-                                    <?php else: ?>
-                                    <span class="badge badge-soft-danger">Out of stock</span>
-                                    <?php endif; ?>
+                                    <?php echo stockBadge($product['stock_quantity']); ?>
                                     <span style="font-weight:700;color:var(--accent-emerald);min-width:70px;text-align:right;">
                                         $<?php echo number_format($product['price'], 2); ?>
                                     </span>
@@ -531,137 +545,69 @@ include 'includes/head.php';
         </div>
     </div>
 
-    <!-- Barcode Scanner Modal -->
-    <div class="modal fade" id="scannerModal" tabindex="-1">
-        <div class="modal-dialog">
-            <div class="modal-content">
-                <div class="modal-header">
-                    <h5 class="modal-title"><i class="bi bi-upc-scan me-2"></i>Scan Barcode</h5>
-                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-                </div>
-                <div class="modal-body text-center">
-                    <div id="reader" style="width: 100%; min-height: 300px;"></div>
-                    <p class="text-muted mt-2 mb-0" id="scannerStatus">Initializing camera...</p>
-                </div>
-            </div>
-        </div>
-    </div>
-
     <?php include 'includes/chatbot.php'; ?>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
-    <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
     <script src="js/chatbot.js"></script>
     <script src="js/ui-enhancements.js"></script>
     <script>
     /* ── Invoice Logic ─────────────────────────────────────────────── */
     let invoiceItems = [];
 
-    /* ── Barcode Scanner Logic ─────────────────────────────────────── */
-    let html5QrcodeScanner = null;
+    /* ── Selling by scanning barcodes with the phone camera (js/scanner.js) ── */
+    // The scanner stays open so items can be scanned one after another; each scan adds one unit.
+    window.invoiceScan = function () {
+        POSScanner.open({
+            title: 'Scan items to sell',
+            hint: 'Scan each item. Scanning the same item again adds another unit.',
+            manualLabel: 'Add',
+            onScan(code, ctrl) {
+                ctrl.busy(true);
+                fetch('api/get_product_by_barcode.php?barcode=' + encodeURIComponent(code), { credentials: 'same-origin', cache: 'no-store' })
+                    .then(r => r.json().catch(() => ({ success: false, message: 'The server sent an unexpected reply.' })))
+                    .then(data => {
+                        ctrl.busy(false);
+                        if (data.success && data.product) {
+                            const result = processProductAdd(data.product);
+                            ctrl.status(result.message, result.ok ? 'success' : 'warning');
+                        } else {
+                            ctrl.status(data.message || 'Product not found.', data.status === 'archived' ? 'warning' : 'danger');
+                        }
+                        setTimeout(() => ctrl.resume(), 1200);
+                    })
+                    .catch(() => {
+                        ctrl.busy(false);
+                        ctrl.status('Network error. Check the connection and scan again.', 'danger');
+                        setTimeout(() => ctrl.resume(), 1200);
+                    });
+            },
+        });
+    };
 
-    const scannerModalEL = document.getElementById('scannerModal');
-    scannerModalEL.addEventListener('shown.bs.modal', function () {
-        // Phones only allow the camera on https:// pages: show the secure link instead of a blank scanner.
-        const cameraHelp = typeof window.POSCameraHelp === 'function' ? window.POSCameraHelp() : null;
-        if (cameraHelp) {
-            document.getElementById('scannerStatus').replaceChildren(cameraHelp);
-            return;
-        }
-        if (typeof Html5QrcodeScanner === 'undefined') {
-            document.getElementById('scannerStatus').textContent = 'The scanner could not load. Check the internet connection and reopen the scanner.';
-            return;
-        }
-        if (!html5QrcodeScanner) {
-            html5QrcodeScanner = new Html5QrcodeScanner(
-                "reader",
-                {
-                    fps: 10,
-                    // Scan box sized from the camera view, tall enough for a square QR code and wide enough for a
-                    // long barcode (a fixed 250×150 strip cut off the top and bottom of QR codes).
-                    qrbox: (viewWidth, viewHeight) => {
-                        const width = Math.max(50, Math.floor(viewWidth * 0.85));
-                        return { width, height: Math.max(50, Math.floor(Math.min(viewHeight * 0.8, width))) };
-                    },
-                    // Use the phone's built-in barcode reader when the browser has one (faster, better with 1-D barcodes).
-                    experimentalFeatures: { useBarCodeDetectorIfSupported: true }
-                },
-                /* verbose= */ false
-            );
-            html5QrcodeScanner.render(onScanSuccess, onScanFailure);
-        }
-    });
-
-    scannerModalEL.addEventListener('hidden.bs.modal', function () {
-        if (html5QrcodeScanner) {
-            html5QrcodeScanner.clear().catch(error => {
-                console.error("Failed to clear scanner", error);
-            });
-            html5QrcodeScanner = null;
-        }
-    });
-
-    let isScanning = false;
-    function onScanSuccess(decodedText, decodedResult) {
-        if (isScanning) return;
-        isScanning = true;
-        
-        // Scanned text is untrusted: show it as plain text, never as HTML.
-        const found = document.createElement('span');
-        found.className = 'text-success';
-        found.textContent = '✓ Found: ' + decodedText;
-        document.getElementById('scannerStatus').replaceChildren(found);
-        
-        // Query API
-        fetch('api/get_product_by_barcode.php?barcode=' + encodeURIComponent(decodedText))
-            .then(response => response.json())
-            .then(data => {
-                if (data.success && data.product) {
-                    processProductAdd(data.product);
-                    
-                    // Flash screen green or play a small sound? Just UI feedback is enough
-                    const myModal = bootstrap.Modal.getInstance(scannerModalEL);
-                    myModal.hide();
-                } else {
-                    const notFound = document.createElement('span');
-                    notFound.className = 'text-danger';
-                    notFound.textContent = '✗ ' + (data.message || 'Product not found');
-                    document.getElementById('scannerStatus').replaceChildren(notFound);
-                }
-                setTimeout(() => isScanning = false, 1500);
-            })
-            .catch(error => {
-                document.getElementById('scannerStatus').innerHTML = '<span class="text-danger"><i class="bi bi-x-circle"></i> Network error</span>';
-                setTimeout(() => isScanning = false, 1500);
-            });
-    }
-
-    function onScanFailure(error) {
-        // handle scan failure, typically better to just ignore it unless we want to log
-    }
-
-    // Extracted product adding logic
+    // Adds one unit of a product to the invoice. Returns {ok, message} for the scanner to show.
     function processProductAdd(product) {
+        const stock = parseInt(product.stock_quantity);
         const existing = invoiceItems.find(i => i.product_id == product.id);
         if (existing) {
-            if (existing.quantity >= product.stock_quantity) {
-                alert('Cannot add more. Insufficient stock!');
-                return;
+            if (existing.quantity >= stock) {
+                return { ok: false, message: 'Only ' + stock + ' × ' + product.product_name + ' in stock — all are already on this invoice.' };
             }
             existing.quantity++;
+            existing.stock = stock;
         } else {
-            if (product.stock_quantity <= 0) {
-                alert('Item is out of stock!');
-                return;
+            if (stock <= 0) {
+                return { ok: false, message: product.product_name + ' is out of stock.' };
             }
             invoiceItems.push({
                 product_id: product.id,
                 name: product.product_name,
                 price: parseFloat(product.price),
                 quantity: 1,
-                stock: parseInt(product.stock_quantity)
+                stock: stock
             });
         }
         renderItems();
+        const qty = invoiceItems.find(i => i.product_id == product.id).quantity;
+        return { ok: true, message: '✓ ' + product.product_name + ' added (' + qty + ' on invoice).' };
     }
 
     // Product modal search

@@ -34,6 +34,7 @@
                 <a href="notifications.php" class="notification-btn" id="notification-bell" title="Notifications">
                     <i class="bi bi-bell"></i>
                     <?php
+                    require_once __DIR__ . '/../config/database.php';
                     try {
                         $db_instance = new Database();
                         $db_nav = $db_instance->getConnection();
@@ -154,3 +155,4 @@ $posSecureUrl = 'https://' . $posHost . $posBase . '/' . basename((string)($_SER
 <span id="posSecureUrl" hidden data-url="<?php echo htmlspecialchars($posSecureUrl, ENT_QUOTES, 'UTF-8'); ?>"></span>
 <script src="js/mobile-layout.js?v=<?php echo filemtime(__DIR__ . '/../js/mobile-layout.js'); ?>"></script>
 <script src="js/barcode.js?v=<?php echo filemtime(__DIR__ . '/../js/barcode.js'); ?>"></script>
+<script src="js/scanner.js?v=<?php echo filemtime(__DIR__ . '/../js/scanner.js'); ?>"></script>

@@ -6,9 +6,9 @@
             <ul class="nav flex-column">
                 <?php if (($_SESSION['role'] ?? '') === 'cashier'): ?>
                 <li class="nav-item">
-                    <a class="nav-link <?php echo basename($_SERVER['PHP_SELF']) == 'create_invoice.php' ? 'active' : ''; ?>" href="create_invoice.php">
+                    <a class="nav-link <?php echo basename($_SERVER['PHP_SELF']) == 'checkout.php' ? 'active' : ''; ?>" href="checkout.php">
                         <i class="bi bi-cart-plus"></i>
-                        <span>New Sale</span>
+                        <span>Checkout</span>
                     </a>
                 </li>
                 <?php else: ?>
@@ -47,6 +47,12 @@
                         <span>Database</span>
                     </a>
                 </li>
+                <li class="nav-item">
+                    <a class="nav-link <?php echo basename($_SERVER['PHP_SELF']) == 'sales_manager.php' ? 'active' : ''; ?>" href="sales_manager.php">
+                        <i class="bi bi-receipt-cutoff"></i>
+                        <span>Manage Sales</span>
+                    </a>
+                </li>
                 <?php endif; ?>
                 <?php if (isAdmin() || (($_SESSION['role'] ?? '') === 'manager')): ?>
                 <li class="nav-item">
@@ -59,9 +65,15 @@
                 <?php endif; ?>
                 <?php if (isAdmin()): ?>
                 <li class="nav-item">
-                    <a class="nav-link <?php echo basename($_SERVER['PHP_SELF']) == 'categories.php' ? 'active' : ''; ?>" href="categories.php">
+                    <a class="nav-link <?php echo basename($_SERVER['PHP_SELF']) == 'categories.php' && ($_GET['tab'] ?? '') !== 'suppliers' ? 'active' : ''; ?>" href="categories.php">
                         <i class="bi bi-tags"></i>
                         <span>Categories</span>
+                    </a>
+                </li>
+                <li class="nav-item">
+                    <a class="nav-link <?php echo basename($_SERVER['PHP_SELF']) == 'categories.php' && ($_GET['tab'] ?? '') === 'suppliers' ? 'active' : ''; ?>" href="categories.php?tab=suppliers">
+                        <i class="bi bi-truck"></i>
+                        <span>Suppliers</span>
                     </a>
                 </li>
                 <?php endif; ?>
@@ -109,6 +121,12 @@
                     <a class="nav-link <?php echo (basename($_SERVER['PHP_SELF']) == 'invoices.php' || basename($_SERVER['PHP_SELF']) == 'create_invoice.php') ? 'active' : ''; ?>" href="invoices.php">
                         <i class="bi bi-receipt"></i>
                         <span><?php echo ($_SESSION['role'] ?? '') === 'cashier' ? 'My Sales' : 'Invoices'; ?></span>
+                    </a>
+                </li>
+                <li class="nav-item">
+                    <a class="nav-link <?php echo in_array(basename($_SERVER['PHP_SELF']), ['quotations.php', 'quotation.php'], true) ? 'active' : ''; ?>" href="quotations.php">
+                        <i class="bi bi-file-earmark-text"></i>
+                        <span>Quotations</span>
                     </a>
                 </li>
                 <?php if (($_SESSION['role'] ?? '') !== 'cashier'): ?>

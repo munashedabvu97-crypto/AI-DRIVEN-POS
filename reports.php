@@ -24,10 +24,9 @@ try {
             $query = "SELECT si.sale_id AS id, si.created_at, p.product_name,
                              COALESCE(p.barcode, 'N/A') AS barcode,
                              si.quantity, si.total_price,
-                             s.customer_name, s.payment_method
-                      FROM sale_items si
+                             si.customer_name, si.payment_method
+                      FROM pos_sale_lines si
                       LEFT JOIN products p ON p.id = si.product_id
-                      LEFT JOIN sales s ON s.id = si.sale_id
                       WHERE DATE(si.created_at) BETWEEN ? AND ?
                       ORDER BY si.created_at DESC";
             $stmt = $db->prepare($query);
@@ -36,7 +35,7 @@ try {
             $total_sales = array_sum(array_column($report_data, 'total_price'));
             $total_quantity = array_sum(array_column($report_data, 'quantity'));
             $transaction_stmt = $db->prepare(
-                "SELECT COUNT(DISTINCT sale_id) FROM sale_items
+                "SELECT COUNT(DISTINCT sale_id) FROM pos_sale_lines
                  WHERE DATE(created_at) BETWEEN ? AND ?"
             );
             $transaction_stmt->execute([$date_from, $date_to]);
@@ -110,7 +109,7 @@ try {
         case 'profit_loss':
             $report_title = 'Profit & Loss Statement';
 
-            $revenue_query = "SELECT COALESCE(SUM(total_price), 0) FROM sale_items
+            $revenue_query = "SELECT COALESCE(SUM(total_price), 0) FROM pos_sale_lines
                               WHERE DATE(created_at) BETWEEN ? AND ?";
             $stmt = $db->prepare($revenue_query);
             $stmt->execute([$date_from, $date_to]);
@@ -119,7 +118,7 @@ try {
             // Cost of Goods Sold
             $cogs_query = "
                 SELECT COALESCE(SUM(si.quantity * COALESCE(NULLIF(p.cost_price, 0), p.price * 0.7)), 0) as total_cogs
-                FROM sale_items si
+                FROM pos_sale_lines si
                 LEFT JOIN products p ON si.product_id = p.id
                 WHERE DATE(si.created_at) BETWEEN ? AND ?";
 
@@ -142,7 +141,7 @@ try {
                 SELECT c.name as category, 
                        SUM(si.total_price) as revenue,
                        SUM(si.quantity * COALESCE(NULLIF(p.cost_price, 0), p.price * 0.7)) as cogs
-                FROM sale_items si
+                FROM pos_sale_lines si
                 JOIN products p ON si.product_id = p.id
                 LEFT JOIN categories c ON p.category_id = c.id
                 WHERE DATE(si.created_at) BETWEEN ? AND ?
@@ -192,7 +191,7 @@ try {
                 LEFT JOIN products p ON s.id = p.supplier_id 
                 LEFT JOIN (
                     SELECT p.supplier_id, SUM(si.total_price) as revenue, COUNT(DISTINCT si.sale_id) as transactions
-                    FROM sale_items si
+                    FROM pos_sale_lines si
                     JOIN products p ON si.product_id = p.id
                     WHERE DATE(si.created_at) BETWEEN ? AND ?
                     GROUP BY p.supplier_id
@@ -229,7 +228,7 @@ try {
                 LEFT JOIN categories c ON p.category_id = c.id 
                 LEFT JOIN (
                     SELECT product_id, SUM(total_price) as revenue, SUM(quantity) as units_sold
-                    FROM sale_items
+                    FROM pos_sale_lines
                     WHERE DATE(created_at) BETWEEN ? AND ?
                     GROUP BY product_id
                 ) as revenue_data ON p.id = revenue_data.product_id
@@ -286,7 +285,7 @@ try {
             LEFT JOIN categories c ON p.category_id = c.id 
             LEFT JOIN (
                 SELECT product_id, SUM(quantity) as units_sold
-                FROM sale_items
+                FROM pos_sale_lines
                 WHERE DATE(created_at) BETWEEN ? AND ?
                 GROUP BY product_id
             ) as sales_data ON p.id = sales_data.product_id
@@ -314,7 +313,7 @@ try {
                         DATE(created_at) as sale_date,
                         SUM(total_price) as daily_sales,
                         SUM(total_price) * 0.12 as vat_amount
-                      FROM sale_items
+                      FROM pos_sale_lines
                       WHERE DATE(created_at) BETWEEN ? AND ?
                       GROUP BY DATE(created_at)
                       ORDER BY sale_date";
@@ -352,7 +351,7 @@ try {
             FROM products p
             LEFT JOIN (
                 SELECT product_id, SUM(quantity) as total_sold, SUM(total_price) as revenue
-                FROM sale_items
+                FROM pos_sale_lines
                 WHERE DATE(created_at) BETWEEN ? AND ?
                 GROUP BY product_id
             ) as sales_data ON p.id = sales_data.product_id
@@ -394,7 +393,7 @@ try {
             FROM products p
             LEFT JOIN (
                 SELECT product_id, SUM(quantity) as units_sold, SUM(total_price) as revenue
-                FROM sale_items
+                FROM pos_sale_lines
                 WHERE DATE(created_at) BETWEEN ? AND ?
                 GROUP BY product_id
             ) as sales_data ON p.id = sales_data.product_id

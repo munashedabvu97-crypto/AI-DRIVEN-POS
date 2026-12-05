@@ -250,3 +250,95 @@ function generateUniqueBarcode(PDO $db): string
     }
     throw new RuntimeException('Could not create a unique barcode. Please try again.');
 }
+
+/** Folder where permanent-delete backups are written (blocked from web access by its .htaccess). */
+function productBackupDir(): string
+{
+    return dirname(__DIR__) . DIRECTORY_SEPARATOR . 'backups' . DIRECTORY_SEPARATOR . 'products';
+}
+
+/** Tables whose rows keep a record of sales or purchases: they are unlinked from the product, never deleted. */
+const PRODUCT_HISTORY_UNLINK_TABLES = ['sale_items', 'sales', 'invoice_items', 'purchase_order_items', 'stock_transfer_items', 'reservations'];
+
+/** Tables that belong to the product itself: deleted together with it (the database cascades). */
+const PRODUCT_OWNED_TABLES = ['inventory_logs', 'product_locations', 'reorder_rules', 'forecast_data', 'forecast_data_advanced', 'comm_conversation_products'];
+
+function productTableExists(PDO $db, string $table): bool
+{
+    $stmt = $db->prepare('SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?');
+    $stmt->execute([$table]);
+    return (bool)$stmt->fetchColumn();
+}
+
+/**
+ * Permanently deletes an ARCHIVED product, including its sales, invoice and stock history.
+ *  - Writes a JSON backup of the product and every row that referenced it, BEFORE anything is removed.
+ *  - Sales, invoice and purchase rows are kept, but unlinked (product_id = NULL). Invoice lines already
+ *    keep the product name and price, so totals and reports stay correct.
+ *  - Stock logs, locations, reorder rules and forecasts for the product are deleted.
+ * Must run inside a transaction. Returns what was removed or unlinked, and the image file to delete after commit.
+ */
+function purgeArchivedProduct(PDO $db, int $productId, string $backupDir): array
+{
+    if (!$db->inTransaction()) {
+        throw new LogicException('Permanent deletion must run inside a database transaction.');
+    }
+    if ($productId < 1) {
+        throw new InvalidArgumentException('Invalid product ID.');
+    }
+
+    $stmt = $db->prepare('SELECT * FROM products WHERE id = ? FOR UPDATE');
+    $stmt->execute([$productId]);
+    $product = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$product) {
+        throw new RuntimeException('Product not found. It may already have been deleted.');
+    }
+    if ((int)$product['is_active'] === 1) {
+        throw new RuntimeException('"' . $product['product_name'] . '" is still active. Archive it first, then delete it permanently.');
+    }
+
+    // 1. Backup: everything that references this product, written to disk before any row changes.
+    $backup = ['deleted_at' => date('c'), 'product' => $product, 'tables' => []];
+    $counts = [];
+    foreach (array_merge(PRODUCT_HISTORY_UNLINK_TABLES, PRODUCT_OWNED_TABLES) as $table) {
+        if (!productTableExists($db, $table)) {
+            continue;
+        }
+        $rows = $db->prepare("SELECT * FROM `$table` WHERE product_id = ?");
+        $rows->execute([$productId]);
+        $found = $rows->fetchAll(PDO::FETCH_ASSOC);
+        $counts[$table] = count($found);
+        if ($found) {
+            $backup['tables'][$table] = $found;
+        }
+    }
+    if (!is_dir($backupDir) && !mkdir($backupDir, 0775, true) && !is_dir($backupDir)) {
+        throw new RuntimeException('The backup folder could not be created. Nothing was deleted.');
+    }
+    $file = $backupDir . DIRECTORY_SEPARATOR . 'product_' . $productId . '_' . date('Ymd_His') . '.json';
+    if (file_put_contents($file, json_encode($backup, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)) === false) {
+        throw new RuntimeException('The backup could not be saved. Nothing was deleted.');
+    }
+
+    // 2. Keep sales, invoices and purchases; only remove the link to the product.
+    $unlinked = [];
+    foreach (PRODUCT_HISTORY_UNLINK_TABLES as $table) {
+        if (!productTableExists($db, $table)) {
+            continue;
+        }
+        $upd = $db->prepare("UPDATE `$table` SET product_id = NULL WHERE product_id = ?");
+        $upd->execute([$productId]);
+        $unlinked[$table] = $upd->rowCount();
+    }
+
+    // 3. Delete the product; the database removes its owned rows (stock logs, locations, forecasts...).
+    $db->prepare('DELETE FROM products WHERE id = ? AND is_active = 0')->execute([$productId]);
+
+    return [
+        'product_name' => $product['product_name'],
+        'image' => $product['image'],
+        'backup_file' => $file,
+        'owned_removed' => array_intersect_key($counts, array_flip(PRODUCT_OWNED_TABLES)),
+        'history_unlinked' => $unlinked,
+    ];
+}

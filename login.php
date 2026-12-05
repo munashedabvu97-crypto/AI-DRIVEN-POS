@@ -44,6 +44,16 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                         $_SESSION['user_id']  = $user['id'];
                         $_SESSION['username'] = $user['username'];
                         $_SESSION['role']     = $user['role'];
+                        $_SESSION['pw_fp']    = substr(hash('sha256', (string)$user['password']), 0, 16);
+                        try {
+                            $mc = $db->prepare('SELECT must_change_password FROM users WHERE id = ?');
+                            $mc->execute([$user['id']]);
+                            if ((int)$mc->fetchColumn() === 1) {
+                                $_SESSION['must_change_password'] = true;
+                            }
+                        } catch (PDOException $e) {
+                            // column not created yet: nothing to enforce
+                        }
                         $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
                         $rateLimiter->resetLimit('login');
 
@@ -568,7 +578,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                             <input type="checkbox" name="remember" id="remember">
                             Remember me
                         </label>
-                        <a href="#" class="forgot-link">Forgot password?</a>
+                        <a href="forgot_password.php" class="forgot-link">Forgot password?</a>
                     </div>
 
                     <button type="submit" class="btn-login" id="loginBtn">

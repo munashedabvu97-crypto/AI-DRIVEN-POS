@@ -376,7 +376,7 @@ $extra_css = ['css/dashboard.css?v=' . filemtime(__DIR__ . '/css/dashboard.css')
                     <div class="db-panel-head">
                         <div>
                             <h2 class="db-panel-title c-rose"><i class="bi bi-exclamation-triangle" aria-hidden="true"></i> Needs restocking</h2>
-                            <div class="db-panel-sub">Active products at or below their reorder level</div>
+                            <div class="db-panel-sub">Active products with <?php echo STOCK_LOW_THRESHOLD; ?> or fewer units (shown in red)</div>
                         </div>
                         <?php if ($low_stock_products && $can_operate): ?><a href="<?php echo $e($restockUrl); ?>" class="db-link">View all (<?php echo $low_stock + $out_of_stock; ?>) <i class="bi bi-arrow-right" aria-hidden="true"></i></a><?php endif; ?>
                     </div>
@@ -387,14 +387,14 @@ $extra_css = ['css/dashboard.css?v=' . filemtime(__DIR__ . '/css/dashboard.css')
                             <div class="db-stock">
                                 <?php foreach ($low_stock_products as $p):
                                     $qty = (int)$p['stock_quantity'];
-                                    $pct = $p['reorder_level'] > 0 ? min(100, max(0, round($qty / $p['reorder_level'] * 100))) : 0;
+                                    $pct = min(100, max(0, round($qty / STOCK_LOW_THRESHOLD * 100)));
                                     $barClass = $qty <= 0 ? 's-out' : 's-low';
                                 ?>
                                 <div class="db-stock-row">
                                     <span class="db-stock-name"><?php if ($can_operate): ?><a href="product_detail.php?id=<?php echo (int)$p['id']; ?>"><?php echo $e($p['product_name']); ?></a><?php else: ?><?php echo $e($p['product_name']); ?><?php endif; ?></span>
                                     <span class="db-stock-qty">
                                         <?php if ($qty <= 0): ?><span class="db-pill down">Out of stock</span>
-                                        <?php else: ?><?php echo $qty; ?> left · reorder at <?php echo (int)$p['reorder_level']; ?><?php endif; ?>
+                                        <?php else: ?><span class="db-pill down"><?php echo $qty; ?> left · Low stock</span><?php endif; ?>
                                     </span>
                                     <span class="db-stock-track"><span class="<?php echo $barClass; ?>" style="width:<?php echo max(3, $pct); ?>%"></span></span>
                                 </div>
@@ -413,7 +413,10 @@ $extra_css = ['css/dashboard.css?v=' . filemtime(__DIR__ . '/css/dashboard.css')
                             <h2 class="db-panel-title c-green"><i class="bi bi-receipt-cutoff" aria-hidden="true"></i> Recent sales</h2>
                             <div class="db-panel-sub">Latest invoices and till sales</div>
                         </div>
+                        <div class="d-flex gap-2 flex-wrap">
+                        <?php if (isAdmin()): ?><a href="sales_manager.php" class="db-link" style="background:#fee2e2;color:#b91c1c;"><i class="bi bi-trash" aria-hidden="true"></i> Manage / delete</a><?php endif; ?>
                         <?php if ($can_operate): ?><a href="invoices.php" class="db-link">All invoices <i class="bi bi-arrow-right" aria-hidden="true"></i></a><?php endif; ?>
+                        </div>
                     </div>
                     <div class="db-panel-body">
                         <?php if (!$recent_sales): ?>

@@ -109,7 +109,7 @@
 .cc-product-name { font-weight: 600; color: var(--text-primary); }
 .cc-product-meta { color: var(--text-muted); font-size: .76rem; }
 .cc-stock-in { color: var(--accent-emerald); }
-.cc-stock-low { color: var(--accent-amber); }
+.cc-stock-low { color: var(--accent-rose); }
 .cc-stock-out { color: var(--accent-rose); }
 .cc-product-actions { display: flex; gap: .25rem; align-items: start; }
 .cc-product-actions .btn { padding: .1rem .35rem; font-size: .75rem; }

@@ -27,10 +27,6 @@ class FileHandler {
     
     public function uploadImage($file, $prefix = '') {
         try {
-            // Debug logging
-            error_log("FileHandler: Starting upload process");
-            error_log("FileHandler: File info - " . print_r($file, true));
-            
             // Validate file
             $validation = $this->validateFile($file);
             if ($validation !== true) {
@@ -43,11 +39,8 @@ class FileHandler {
             $filename = $prefix . time() . '_' . bin2hex(random_bytes(4)) . '.' . $extension;
             $filepath = $this->uploadPath . $filename;
             
-            error_log("FileHandler: Target filepath - " . $filepath);
-            
             // Try simple move_uploaded_file first
             if (move_uploaded_file($file['tmp_name'], $filepath)) {
-                error_log("FileHandler: File uploaded successfully - " . $filename);
                 return $filename;
             } else {
                 error_log("FileHandler: move_uploaded_file failed");

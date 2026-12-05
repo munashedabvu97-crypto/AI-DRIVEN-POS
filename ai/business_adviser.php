@@ -6,6 +6,7 @@ require_once __DIR__ . '/../config/session.php';
 require_once __DIR__ . '/../config/database.php';
 require_once __DIR__ . '/business_adviser_data.php';
 require_once __DIR__ . '/openai_synthesis.php';
+require_once __DIR__ . '/revenue_reset_security.php';
 
 function adviserRespond(int $status, array $payload): void
 {
@@ -36,11 +37,20 @@ $profileRow = $profileQuery->fetch(PDO::FETCH_ASSOC);
 $profile = getBusinessAdviserProfile(is_array($profileRow) ? $profileRow : null);
 
 if ($method === 'GET') {
-    adviserRespond(200, [
+    $payload = [
         'profile' => $profile,
         'openai_configured' => resolveOpenAiApiKey() !== null,
         'metrics' => getBusinessAdviserMetrics($db, $profile)
-    ]);
+    ];
+    if (hasRole(['admin'])) {
+        try {
+            rrsEnsureTables($db);
+            $payload['reset_security'] = rrsStatus($db);
+        } catch (PDOException $e) {
+            error_log('Revenue reset security unavailable: ' . $e->getMessage());
+        }
+    }
+    adviserRespond(200, $payload);
 }
 
 if ($method !== 'POST') {
@@ -64,6 +74,27 @@ $action = $input['action'] ?? null;
 if (!is_string($action)) {
     adviserRespond(422, ['error' => 'Choose a valid adviser action.']);
 }
+if ($action === 'reset_figures' || $action === 'show_all_figures') {
+    // Only moves the start point of the figures. No sales, invoices or stock records are deleted.
+    if (!hasRole(['admin'])) {
+        adviserRespond(403, ['error' => 'Only administrators can reset the Business Adviser figures.']);
+    }
+    rrsEnsureTables($db);
+    if ($action === 'reset_figures') {
+        $before = getBusinessAdviserMetrics($db, $profile)['overview']['total_revenue'] ?? null;
+        $db->exec('INSERT INTO business_adviser_profile (id, figures_since) VALUES (1, NOW())
+                   ON DUPLICATE KEY UPDATE figures_since = VALUES(figures_since)');
+        rrsAudit($db, 'reset', null, $before !== null ? (float)$before : null, $profile['figures_since'] ?? null);
+        logUserActivity('business_adviser_figures_reset', 'Business adviser figures reset: counting from now.');
+        adviserRespond(200, ['message' => 'Figures reset. The overview now counts sales from this moment. Past sales are kept.']);
+    }
+    $db->exec('INSERT INTO business_adviser_profile (id, figures_since) VALUES (1, NULL)
+               ON DUPLICATE KEY UPDATE figures_since = NULL');
+    rrsAudit($db, 'show_all');
+    logUserActivity('business_adviser_figures_all', 'Business adviser figures set to include all records.');
+    adviserRespond(200, ['message' => 'The overview now includes all recorded sales.']);
+}
+
 if ($action === 'save_profile') {
     $fields = [
         'business_type' => 100,

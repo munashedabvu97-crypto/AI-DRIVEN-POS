@@ -54,16 +54,16 @@ if (!empty($category_filter) && $category_filter !== '') {
 if (!empty($stock_filter) && $stock_filter !== '') {
     switch ($stock_filter) {
         case 'low':
-            $conditions[] = "p.stock_quantity <= p.reorder_level AND p.stock_quantity > 0";
+            $conditions[] = "p.stock_quantity > 0 AND p.stock_quantity <= " . STOCK_LOW_THRESHOLD;
             break;
         case 'out':
             $conditions[] = "p.stock_quantity <= 0";
             break;
         case 'restock': // low + out of stock (the dashboard's "Needs restocking" list)
-            $conditions[] = "p.stock_quantity <= p.reorder_level";
+            $conditions[] = "p.stock_quantity <= " . STOCK_LOW_THRESHOLD;
             break;
         case 'good':
-            $conditions[] = "p.stock_quantity > p.reorder_level";
+            $conditions[] = "p.stock_quantity > " . STOCK_LOW_THRESHOLD;
             break;
     }
 }
@@ -721,9 +721,7 @@ $status_tab_url = function (string $status) use ($search_term, $category_filter,
                                             </span>
                                         </td>
                                         <td>
-                                            <span class="badge <?php echo $product['stock_quantity'] <= $product['reorder_level'] ? 'bg-danger' : 'bg-success'; ?>">
-                                                <?php echo $product['stock_quantity']; ?>
-                                            </span>
+                                            <?php echo stockBadge($product['stock_quantity']); ?>
                                         </td>
                                         <td><?php echo $product['reorder_level']; ?></td>
                                         <td><?php echo htmlspecialchars($product['barcode']); ?></td>

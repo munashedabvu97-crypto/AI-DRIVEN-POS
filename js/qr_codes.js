@@ -361,7 +361,7 @@ class QRCodeManager {
                                 </div>
                                 <div class="col-md-6">
                                     <h5>${p.product_name}</h5>
-                                    <p class="mb-1"><strong>Stock:</strong> <span class="badge ${p.stock_quantity <= p.reorder_level ? 'bg-warning' : 'bg-success'}">${p.stock_quantity} units</span></p>
+                                    <p class="mb-1"><strong>Stock:</strong> <span class="badge ${Number(p.stock_quantity) > 10 ? 'bg-success' : 'bg-danger'}">${p.stock_quantity} units · ${Number(p.stock_quantity) <= 0 ? 'Out of stock' : (Number(p.stock_quantity) <= 10 ? 'Low stock' : 'In stock')}</span></p>
                                     <p class="mb-1"><strong>Price:</strong> $${parseFloat(p.price).toLocaleString()}</p>
                                     ${p.barcode ? `<p class="mb-1"><strong>Barcode:</strong> ${p.barcode}</p>` : ''}
                                     <p class="mb-0"><strong>Category:</strong> ${p.category_name || 'Uncategorized'}</p>
@@ -428,8 +428,8 @@ class QRCodeManager {
                                 <strong>${product.product_name}</strong>
                                 ${product.barcode ? `<br><small class="text-muted">Barcode: ${product.barcode}</small>` : ''}
                             </div>
-                            <span class="badge ${product.stock_quantity <= product.reorder_level ? 'bg-warning' : 'bg-success'}">
-                                ${product.stock_quantity} units
+                            <span class="badge ${Number(product.stock_quantity) > 10 ? 'bg-success' : 'bg-danger'}">
+                                ${product.stock_quantity} units · ${Number(product.stock_quantity) <= 0 ? 'Out of stock' : (Number(product.stock_quantity) <= 10 ? 'Low stock' : 'In stock')}
                             </span>
                         </div>
                     </div>

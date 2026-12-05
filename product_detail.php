@@ -278,9 +278,7 @@ if (isset($_GET['qr_scan']) && $qr_columns_exist) {
                                             <tr>
                                                 <td><strong>Current Stock:</strong></td>
                                                 <td>
-                                                    <span class="badge <?php echo $product['stock_quantity'] <= $product['reorder_level'] ? 'bg-warning' : 'bg-success'; ?>">
-                                                        <?php echo $product['stock_quantity']; ?> units
-                                                    </span>
+                                                    <?php echo stockBadge($product['stock_quantity'], 'units'); ?>
                                                 </td>
                                             </tr>
                                             <tr>
@@ -298,11 +296,23 @@ if (isset($_GET['qr_scan']) && $qr_columns_exist) {
                                     </div>
                                 </div>
                                 
-                                <?php if ($product['stock_quantity'] <= $product['reorder_level']): ?>
-                                    <div class="alert alert-warning">
+                                <?php if (stockStatus($product['stock_quantity']) === 'out'): ?>
+                                    <div class="alert alert-danger">
+                                        <i class="bi bi-x-octagon"></i>
+                                        <strong>Out of Stock!</strong>
+                                        This product has no units left. Restock it before selling.
+                                    </div>
+                                <?php elseif (stockStatus($product['stock_quantity']) === 'low'): ?>
+                                    <div class="alert alert-danger">
                                         <i class="bi bi-exclamation-triangle"></i>
-                                        <strong>Low Stock Alert!</strong> 
-                                        This product is at or below the reorder level. Consider restocking soon.
+                                        <strong>Low Stock!</strong>
+                                        Only <?php echo (int)$product['stock_quantity']; ?> left (<?php echo STOCK_LOW_THRESHOLD; ?> or fewer). Consider restocking soon.
+                                    </div>
+                                <?php else: ?>
+                                    <div class="alert alert-success">
+                                        <i class="bi bi-check-circle"></i>
+                                        <strong>In Stock.</strong>
+                                        <?php echo (int)$product['stock_quantity']; ?> units available.
                                     </div>
                                 <?php endif; ?>
                             </div>

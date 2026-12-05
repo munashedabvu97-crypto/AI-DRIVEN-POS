@@ -47,7 +47,7 @@ function dashInventory(PDO $db): array
             COALESCE(SUM(is_active = 1), 0) AS active,
             COALESCE(SUM(is_active = 0), 0) AS archived,
             COALESCE(SUM(is_active = 1 AND stock_quantity <= 0), 0) AS out_of_stock,
-            COALESCE(SUM(is_active = 1 AND stock_quantity > 0 AND stock_quantity <= reorder_level), 0) AS low_stock,
+            COALESCE(SUM(is_active = 1 AND stock_quantity > 0 AND stock_quantity <= " . STOCK_LOW_THRESHOLD . "), 0) AS low_stock,
             COALESCE(SUM(CASE WHEN is_active = 1 AND stock_quantity > 0 THEN stock_quantity END), 0) AS units,
             COALESCE(SUM(CASE WHEN is_active = 1 AND stock_quantity > 0 THEN stock_quantity * price END), 0) AS value_price,
             COALESCE(SUM(CASE WHEN is_active = 1 AND stock_quantity > 0 THEN stock_quantity * COALESCE(cost_price, 0) END), 0) AS value_cost
@@ -189,8 +189,8 @@ function dashLowStock(PDO $db, int $limit = 6): array
 {
     $stmt = $db->prepare(
         "SELECT id, product_name, stock_quantity, reorder_level, price
-         FROM products WHERE is_active = 1 AND stock_quantity <= reorder_level
-         ORDER BY stock_quantity <= 0 DESC, stock_quantity - reorder_level ASC, product_name LIMIT ?"
+         FROM products WHERE is_active = 1 AND stock_quantity <= " . STOCK_LOW_THRESHOLD . "
+         ORDER BY stock_quantity <= 0 DESC, stock_quantity ASC, product_name LIMIT ?"
     );
     $stmt->bindValue(1, $limit, PDO::PARAM_INT);
     $stmt->execute();

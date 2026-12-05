@@ -87,7 +87,7 @@ function commProductFact(array $p, string $currency): array
         $availability = 'archived — not currently sold in the POS';
     } elseif ($stock <= 0) {
         $availability = 'out of stock';
-    } elseif ($stock <= (int)$p['reorder_level']) {
+    } elseif ($stock <= 10) { // same rule as config/stock_status.php
         $availability = 'low stock';
     } else {
         $availability = 'in stock';

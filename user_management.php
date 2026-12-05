@@ -3,6 +3,7 @@ require_once 'config/database.php';
 require_once 'config/session.php';
 require_once 'config/rate_limiter.php';
 require_once 'config/error_handler.php';
+require_once 'config/password_reset.php';
 
 // Admins manage users fully. Managers may open the page to remove cashier/viewer accounts only.
 requireLogin();
@@ -160,6 +161,36 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
         // Only administrators may create users, edit accounts or reset passwords.
         if (!$isAdminUser && in_array($_POST['action'], ['create_user', 'update_user', 'change_password'], true)) {
             throw new RuntimeException('Only administrators can create or edit user accounts.');
+        }
+
+        if ($_POST['action'] === 'dismiss_reset_request') {
+            if (!$isAdminUser) {
+                throw new RuntimeException('Only administrators can handle password requests.');
+            }
+            prEnsure($db);
+            prClose($db, (int)($_POST['user_id'] ?? 0), 'dismissed', (int)($_POST['request_id'] ?? 0));
+            logUserActivity('password_reset_dismissed', 'Dismissed a forgot-password request.');
+            header('Location: user_management.php?success=' . urlencode('Request dismissed.'));
+            exit();
+        }
+
+        if ($_POST['action'] === 'clear_activity') {
+            if (!$isAdminUser) {
+                throw new RuntimeException('Only administrators can clear the activity log.');
+            }
+            $range = $_POST['clear_range'] ?? 'all';
+            $days = ['7' => 7, '30' => 30, '90' => 90][$range] ?? 0;
+            if ($days > 0) {
+                $stmt = $db->prepare('DELETE FROM user_activity_log WHERE created_at < DATE_SUB(NOW(), INTERVAL ? DAY)');
+                $stmt->execute([$days]);
+                $label = "older than {$days} days";
+            } else {
+                $stmt = $db->query('DELETE FROM user_activity_log');
+                $label = 'all';
+            }
+            $n = $stmt->rowCount();
+            header('Location: user_management.php?success=' . urlencode("Cleared {$n} activity record" . ($n === 1 ? '' : 's') . " ({$label})."));
+            exit();
         }
 
         if ($_POST['action'] === 'delete_user') {
@@ -378,10 +409,40 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 throw new RuntimeException('You cannot remove administrator access or deactivate your own account.');
             }
 
+            $newPassword = is_string($_POST['new_password'] ?? null) ? $_POST['new_password'] : '';
+            if ($newPassword !== '') {
+                if (strlen($newPassword) < 8 || strlen($newPassword) > 255) {
+                    throw new InvalidArgumentException('The password must be at least 8 characters.');
+                }
+                $me = $db->prepare('SELECT password FROM users WHERE id = ?');
+                $me->execute([$_SESSION['user_id']]);
+                $myHash = $me->fetchColumn();
+                if (!is_string($myHash) || !password_verify((string)($_POST['admin_password'] ?? ''), $myHash)) {
+                    logUserActivity('change_password_failed', 'Password change in Edit User refused: wrong administrator password.');
+                    throw new RuntimeException('Your own password is wrong, so nothing was changed.');
+                }
+                prEnsure($db);
+                $updates[] = "password = ?";
+                $params[] = password_hash($newPassword, PASSWORD_DEFAULT);
+                $updates[] = "must_change_password = 0";
+                $updates[] = "failed_login_attempts = 0";
+                $updates[] = "locked_until = NULL";
+            }
+
             if (!empty($updates)) {
                 $params[] = $user_id;
                 $stmt = $db->prepare("UPDATE users SET " . implode(', ', $updates) . " WHERE id = ?");
                 $stmt->execute($params);
+            }
+
+            if ($newPassword !== '') {
+                prClose($db, (int)$user_id, 'resolved');
+                if ((int)$user_id === (int)$_SESSION['user_id']) {
+                    $pw = $db->prepare('SELECT password FROM users WHERE id = ?');
+                    $pw->execute([$user_id]);
+                    $_SESSION['pw_fp'] = substr(hash('sha256', (string)$pw->fetchColumn()), 0, 16);
+                }
+                logUserActivity('change_password', "Set a new password for {$targetUser['username']} in Edit User");
             }
 
             logUserActivity('update_user', "Updated account: {$targetUser['username']}");
@@ -401,6 +462,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
             if (!hash_equals($new_password, $confirm_password)) {
                 throw new Exception("The passwords do not match.");
             }
+            $me = $db->prepare("SELECT password FROM users WHERE id = ?");
+            $me->execute([$_SESSION['user_id']]);
+            $myHash = $me->fetchColumn();
+            if (!is_string($myHash) || !password_verify((string)($_POST['admin_password'] ?? ''), $myHash)) {
+                logUserActivity('change_password_failed', 'Password change refused: wrong administrator password.');
+                throw new Exception("Your own password is wrong, so the password was not changed.");
+            }
 
             $stmt = $db->prepare("SELECT username, role FROM users WHERE id = ?");
             $stmt->execute([$user_id]);
@@ -409,10 +477,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 throw new Exception("The selected user was not found.");
             }
 
+            prEnsure($db); // creates the request table / must_change_password column if needed (before the transaction)
             $db->beginTransaction();
             try {
                 $stmt = $db->prepare("UPDATE users SET password = ?, failed_login_attempts = 0, locked_until = NULL WHERE id = ?");
                 $stmt->execute([password_hash($new_password, PASSWORD_DEFAULT), $user_id]);
+                $forceChange = !empty($_POST['force_change']) && (int)$user_id !== (int)$_SESSION['user_id'];
+                $db->prepare("UPDATE users SET must_change_password = ? WHERE id = ?")->execute([$forceChange ? 1 : 0, $user_id]);
+                prClose($db, (int)$user_id, 'resolved');
 
                 $stmt = $db->prepare("INSERT INTO user_activity_log (user_id, action, details, ip_address) VALUES (?, ?, ?, ?)");
                 $stmt->execute([
@@ -429,7 +501,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['action'])) {
                 throw $e;
             }
 
-            header("Location: user_management.php?success=" . urlencode("Password changed for " . $target_user['username']));
+            if ((int)$user_id === (int)$_SESSION['user_id']) {
+                $pw = $db->prepare('SELECT password FROM users WHERE id = ?');
+                $pw->execute([$user_id]);
+                $_SESSION['pw_fp'] = substr(hash('sha256', (string)$pw->fetchColumn()), 0, 16); // keep yourself signed in
+            }
+            header("Location: user_management.php?success=" . urlencode("Password changed for " . $target_user['username'] . ". They have been signed out" . (!empty($forceChange) ? " and will choose their own password when they sign in with it." : " and must use the new password.")));
             exit();
         }
         
@@ -930,6 +1007,46 @@ try {
                 </div>
             </div>
 
+            <?php if ($isAdminUser):
+                try { prEnsure($db); $resetRequests = prPending($db); } catch (PDOException $e) { $resetRequests = []; }
+                if ($resetRequests): ?>
+            <!-- Forgot-password requests -->
+            <div class="card mb-4 border-warning" id="resetRequests">
+                <div class="card-header bg-warning-subtle"><i class="bi bi-key-fill text-warning"></i> Password reset requests
+                    <span class="badge bg-warning text-dark ms-1"><?php echo count($resetRequests); ?></span></div>
+                <div class="card-body">
+                    <p class="small text-muted">These users forgot their password. Confirm it is really them (in person or by phone), set a temporary password, then tell them what it is. They will choose their own when they sign in.</p>
+                    <div class="table-responsive"><table class="table table-sm align-middle mb-0">
+                        <thead><tr><th>User</th><th>Actions</th><th>Message</th><th>Requested</th><th>From IP</th></tr></thead>
+                        <tbody>
+                        <?php foreach ($resetRequests as $rq): ?>
+                            <tr>
+                                <td><strong><?php echo htmlspecialchars(trim($rq['first_name'] . ' ' . $rq['last_name']) ?: $rq['username']); ?></strong>
+                                    <br><small class="text-muted">@<?php echo htmlspecialchars($rq['username']); ?> · <?php echo htmlspecialchars($rq['role']); ?></small></td>
+                                <td class="text-nowrap">
+                                    <button type="button" class="btn btn-sm btn-warning" data-bs-toggle="modal" data-bs-target="#changePasswordModal"
+                                            data-user-id="<?php echo (int)$rq['user_id']; ?>" data-username="<?php echo htmlspecialchars($rq['username'], ENT_QUOTES, 'UTF-8'); ?>">
+                                        <i class="bi bi-key"></i> Set temporary password
+                                    </button>
+                                    <form method="POST" class="d-inline" onsubmit="return confirm('Dismiss this request without changing the password?');">
+                                        <input type="hidden" name="csrf_token" value="<?php echo htmlspecialchars(generateCSRFToken(), ENT_QUOTES, 'UTF-8'); ?>">
+                                        <input type="hidden" name="action" value="dismiss_reset_request">
+                                        <input type="hidden" name="user_id" value="<?php echo (int)$rq['user_id']; ?>">
+                                        <input type="hidden" name="request_id" value="<?php echo (int)$rq['id']; ?>">
+                                        <button type="submit" class="btn btn-sm btn-outline-secondary">Dismiss</button>
+                                    </form>
+                                </td>
+                                <td><?php echo htmlspecialchars($rq['note'] ?? ''); ?></td>
+                                <td><small><?php echo htmlspecialchars(date('M d, H:i', strtotime($rq['created_at']))); ?></small></td>
+                                <td><small><?php echo htmlspecialchars($rq['ip_address'] ?? ''); ?></small></td>
+                            </tr>
+                        <?php endforeach; ?>
+                        </tbody>
+                    </table></div>
+                </div>
+            </div>
+            <?php endif; endif; ?>
+
             <!-- Users Table -->
             <div class="card mb-4">
                 <div class="card-header">System Users</div>
@@ -939,12 +1056,12 @@ try {
                             <thead class="table-dark">
                                 <tr>
                                     <th>User</th>
+                                    <th>Actions</th>
                                     <th>Email</th>
                                     <th>Role</th>
                                     <th>Status</th>
                                     <th>Last Login</th>
                                     <th>Activity (30d)</th>
-                                    <th>Actions</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -968,6 +1085,32 @@ try {
                                                             title="Delete this user" aria-label="Delete <?php echo htmlspecialchars($user['username'], ENT_QUOTES, 'UTF-8'); ?>">
                                                         <i class="bi bi-trash3"></i>
                                                     </button>
+                                                <?php endif; ?>
+                                            </div>
+                                        </td>
+                                        <td>
+                                            <div class="action-buttons d-flex flex-wrap gap-1">
+                                                <?php if (!$isAdminUser): ?>
+                                                    <?php if ($user['id'] == $_SESSION['user_id']): ?>
+                                                        <span class="badge bg-secondary">Current User</span>
+                                                    <?php elseif (!umCanDelete($user)): ?>
+                                                        <small class="text-muted">Admin only</small>
+                                                    <?php endif; ?>
+                                                <?php elseif ($user['id'] != $_SESSION['user_id']): ?>
+                                                    <button type="button" class="btn btn-sm btn-outline-primary" onclick="editUser(<?php echo htmlspecialchars(json_encode($user)); ?>)" title="Edit User">
+                                                        <i class="bi bi-pencil"></i> Edit
+                                                    </button>
+                                                <?php else: ?>
+                                                    <span class="badge bg-secondary">Current User</span>
+                                                <?php endif; ?>
+                                                <?php if ($isAdminUser): ?>
+                                                <button type="button" class="btn btn-sm btn-outline-warning text-nowrap"
+                                                        data-bs-toggle="modal" data-bs-target="#changePasswordModal"
+                                                        data-user-id="<?php echo htmlspecialchars((string)$user['id'], ENT_QUOTES, 'UTF-8'); ?>"
+                                                        data-username="<?php echo htmlspecialchars($user['username'], ENT_QUOTES, 'UTF-8'); ?>"
+                                                        title="Change this user's password">
+                                                    <i class="bi bi-key"></i> Change password
+                                                </button>
                                                 <?php endif; ?>
                                             </div>
                                         </td>
@@ -1005,32 +1148,6 @@ try {
                                         <td>
                                             <span class="badge bg-info"><?php echo $user['recent_activity']; ?> actions</span>
                                         </td>
-                                        <td>
-                                            <div class="action-buttons">
-                                                <?php if (!$isAdminUser): ?>
-                                                    <?php if ($user['id'] == $_SESSION['user_id']): ?>
-                                                        <span class="badge bg-secondary">Current User</span>
-                                                    <?php elseif (!umCanDelete($user)): ?>
-                                                        <small class="text-muted">Admin only</small>
-                                                    <?php endif; ?>
-                                                <?php elseif ($user['id'] != $_SESSION['user_id']): ?>
-                                                    <button class="btn btn-icon" onclick="editUser(<?php echo htmlspecialchars(json_encode($user)); ?>)" title="Edit User">
-                                                        <i class="bi bi-pencil"></i>
-                                                    </button>
-                                                <?php else: ?>
-                                                    <span class="badge bg-secondary">Current User</span>
-                                                <?php endif; ?>
-                                                <?php if ($isAdminUser): ?>
-                                                <button type="button" class="btn btn-icon"
-                                                        data-bs-toggle="modal" data-bs-target="#changePasswordModal"
-                                                        data-user-id="<?php echo htmlspecialchars((string)$user['id'], ENT_QUOTES, 'UTF-8'); ?>"
-                                                        data-username="<?php echo htmlspecialchars($user['username'], ENT_QUOTES, 'UTF-8'); ?>"
-                                                        title="Change Password">
-                                                    <i class="bi bi-key"></i>
-                                                </button>
-                                                <?php endif; ?>
-                                            </div>
-                                        </td>
                                     </tr>
                                 <?php endforeach; ?>
                             </tbody>
@@ -1047,6 +1164,11 @@ try {
                         <button class="btn btn-sm btn-outline-secondary" onclick="refreshActivity()" id="refresh-btn">
                             <i class="bi bi-arrow-clockwise me-1"></i> Refresh
                         </button>
+                        <?php if ($isAdminUser): ?>
+                        <button type="button" class="btn btn-sm btn-outline-danger" data-bs-toggle="modal" data-bs-target="#clearActivityModal" <?php echo empty($recent_activity) ? 'disabled' : ''; ?>>
+                            <i class="bi bi-trash me-1"></i> Clear
+                        </button>
+                        <?php endif; ?>
                     </div>
                 </div>
                 <div class="card-body">
@@ -1061,6 +1183,9 @@ try {
                                 </tr>
                             </thead>
                             <tbody id="activity-table-body">
+                                <?php if (empty($recent_activity)): ?>
+                                    <tr><td colspan="4" class="text-center text-muted py-4"><i class="bi bi-clock-history me-1"></i> No recent activity.</td></tr>
+                                <?php endif; ?>
                                 <?php foreach (array_slice($recent_activity, 0, 10) as $activity): ?>
                                     <tr class="activity-row" data-id="<?php echo $activity['id']; ?>">
                                         <td><?php echo htmlspecialchars($activity['username'] ?? 'System'); ?></td>
@@ -1075,8 +1200,9 @@ try {
                                                     'reset_password' => 'warning',
                                                     'change_password' => 'warning'
                                                 ];
-                                                echo $action_colors[$activity['action']] ?? 'secondary';
-                                            ?>">
+                                                $badgeColor = $action_colors[$activity['action']] ?? 'neutral';
+                                                echo $badgeColor;
+                                            ?>"<?php echo $badgeColor === 'neutral' || $badgeColor === 'secondary' ? ' style="background:#e2e8f0 !important;color:#334155 !important;border:1px solid #cbd5e1;"' : ''; ?>>
                                                 <?php echo htmlspecialchars($activity['action']); ?>
                                             </span>
                                         </td>
@@ -1093,6 +1219,38 @@ try {
             </div>
         </main>
     </div>
+
+    <?php if ($isAdminUser): ?>
+    <!-- Clear Activity Modal -->
+    <div class="modal fade" id="clearActivityModal" tabindex="-1">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <form method="POST">
+                    <input type="hidden" name="csrf_token" value="<?php echo generateCSRFToken(); ?>">
+                    <input type="hidden" name="action" value="clear_activity">
+                    <div class="modal-header">
+                        <h5 class="modal-title text-danger"><i class="bi bi-trash"></i> Clear User Activity</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                    </div>
+                    <div class="modal-body">
+                        <label class="form-label" for="clearRange">What should be cleared?</label>
+                        <select name="clear_range" id="clearRange" class="form-select">
+                            <option value="all">All activity</option>
+                            <option value="7">Activity older than 7 days</option>
+                            <option value="30">Activity older than 30 days</option>
+                            <option value="90">Activity older than 90 days</option>
+                        </select>
+                        <p class="text-muted small mt-2 mb-0">This permanently removes the selected records and cannot be undone. User accounts are not affected.</p>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-danger"><i class="bi bi-trash"></i> Clear Activity</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+    <?php endif; ?>
 
     <!-- Create User Modal -->
     <div class="modal fade" id="createUserModal" tabindex="-1">
@@ -1188,6 +1346,20 @@ try {
                             <input type="tel" name="phone" id="edit_phone" class="form-control">
                         </div>
                         <div class="mb-3">
+                            <label class="form-label" for="edit_new_password">Password</label>
+                            <div class="input-group">
+                                <input type="text" name="new_password" id="edit_new_password" class="form-control" minlength="8" maxlength="255"
+                                       autocomplete="off" spellcheck="false" placeholder="Leave empty to keep the current password"
+                                       oninput="document.getElementById('edit_admin_pw_wrap').hidden = this.value === ''; document.getElementById('edit_admin_password').required = this.value !== '';">
+                                <button type="button" class="btn btn-outline-secondary" title="Generate a password" onclick="umGeneratePassword()"><i class="bi bi-shuffle"></i> Generate</button>
+                            </div>
+                            <div class="form-text">Type a new password for this user (at least 8 characters). The current password cannot be shown because it is stored scrambled.</div>
+                        </div>
+                        <div class="mb-3" id="edit_admin_pw_wrap" hidden>
+                            <label class="form-label" for="edit_admin_password">Your own password (to confirm the password change)</label>
+                            <input type="password" name="admin_password" id="edit_admin_password" class="form-control" autocomplete="current-password">
+                        </div>
+                        <div class="mb-3">
                             <label class="form-label">Role</label>
                             <select name="role" id="edit_role" class="form-select">
                                 <option value="cashier">Cashier</option>
@@ -1281,7 +1453,7 @@ try {
                         <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
                     </div>
                     <div class="modal-body">
-                        <p>Set a new password for <strong id="change_password_username"></strong>.</p>
+                        <p>Set a new password for <strong id="change_password_username"></strong>. They will use it the next time they sign in.</p>
                         <div class="mb-3">
                             <label for="new_password" class="form-label">New Password</label>
                             <input type="password" name="new_password" id="new_password" class="form-control"
@@ -1292,6 +1464,21 @@ try {
                             <label for="confirm_password" class="form-label">Confirm New Password</label>
                             <input type="password" name="confirm_password" id="confirm_password" class="form-control"
                                    minlength="8" maxlength="255" autocomplete="new-password" required>
+                        </div>
+                        <div class="form-check mb-3">
+                            <input class="form-check-input" type="checkbox" id="showNewPasswords"
+                                   onchange="['new_password','confirm_password'].forEach(id => document.getElementById(id).type = this.checked ? 'text' : 'password')">
+                            <label class="form-check-label" for="showNewPasswords">Show passwords</label>
+                        </div>
+                        <div class="form-check mb-3">
+                            <input class="form-check-input" type="checkbox" name="force_change" value="1" id="forceChange" checked>
+                            <label class="form-check-label" for="forceChange">This is a temporary password — make them choose their own at next sign-in</label>
+                        </div>
+                        <hr>
+                        <div class="mb-1">
+                            <label for="admin_password_confirm" class="form-label">Your own password (to confirm it's you)</label>
+                            <input type="password" name="admin_password" id="admin_password_confirm" class="form-control"
+                                   autocomplete="current-password" required>
                         </div>
                     </div>
                     <div class="modal-footer">
@@ -1364,12 +1551,24 @@ try {
     <script src="js/chatbot.js"></script>
     <script>
         // ===== USER MANAGEMENT FUNCTIONS =====
+        function umGeneratePassword() {
+            const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+            const bytes = crypto.getRandomValues(new Uint32Array(10));
+            const el = document.getElementById('edit_new_password');
+            el.value = Array.from(bytes, b => chars[b % chars.length]).join('');
+            el.dispatchEvent(new Event('input'));
+        }
+
         function editUser(user) {
             document.getElementById('edit_user_id').value = user.id;
             document.getElementById('edit_first_name').value = user.first_name;
             document.getElementById('edit_last_name').value = user.last_name;
             document.getElementById('edit_email').value = user.email;
             document.getElementById('edit_phone').value = user.phone;
+            document.getElementById('edit_new_password').value = '';
+            document.getElementById('edit_admin_password').value = '';
+            document.getElementById('edit_admin_password').required = false;
+            document.getElementById('edit_admin_pw_wrap').hidden = true;
             document.getElementById('edit_role').value = user.role;
             document.getElementById('edit_status').value = user.status;
             
@@ -1380,6 +1579,9 @@ try {
             const button = event.relatedTarget;
             document.getElementById('change_password_user_id').value = button.getAttribute('data-user-id');
             document.getElementById('change_password_username').textContent = button.getAttribute('data-username');
+            ['new_password', 'confirm_password', 'admin_password_confirm'].forEach(id => { const el = document.getElementById(id); el.value = ''; el.type = 'password'; });
+            document.getElementById('showNewPasswords').checked = false;
+            document.getElementById('forceChange').checked = button.getAttribute('data-user-id') != '<?php echo (int)$_SESSION['user_id']; ?>';
             document.getElementById('new_password').value = '';
             document.getElementById('confirm_password').value = '';
         });

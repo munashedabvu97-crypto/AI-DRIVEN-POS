@@ -536,13 +536,13 @@ try {
                         <i class="bi bi-arrow-down-circle me-2"></i> Stock In
                     </button>
                     <?php if (!empty($products)): ?>
-                        <button class="btn btn-success" data-bs-toggle="modal" data-bs-target="#stockOutModal" title="Build and share a WhatsApp order">
-                            <i class="bi bi-whatsapp me-2"></i> WhatsApp Order
+                        <button class="btn btn-success" data-bs-toggle="modal" data-bs-target="#stockOutModal" title="Prepare a quotation and send it to the customer on WhatsApp">
+                            <i class="bi bi-file-earmark-text me-2"></i> Quotation
                         </button>
                     <?php endif; ?>
-                    <button class="btn btn-primary" data-bs-toggle="modal" data-bs-target="#stockOutModal">
-                        <i class="bi bi-arrow-up-circle me-2"></i> Stock Out / Sale
-                    </button>
+                    <a class="btn btn-primary" href="checkout.php" title="Sales are recorded at Checkout">
+                        <i class="bi bi-cart3 me-2"></i> Sell at Checkout
+                    </a>
                 </div>
             </div>
                 <div class="d-flex justify-content-between align-items-center mb-3">
@@ -672,9 +672,10 @@ try {
                                                 data-brand="<?php echo htmlspecialchars($p['supplier_name']); ?>"
                                                 data-stock="<?php echo $p['stock_quantity']; ?>"
                                                 data-price="<?php echo $p['price']; ?>"
-                                                data-barcode="<?php echo htmlspecialchars($p['barcode']); ?>">
+                                                data-barcode="<?php echo htmlspecialchars($p['barcode']); ?>"
+                                                style="color:<?php echo stockStatus($p['stock_quantity']) === 'in' ? '#198754' : '#dc3545'; ?>">
                                             <?php echo htmlspecialchars($p['label']); ?>
-                                            - Stock: <?php echo $p['stock_quantity']; ?>
+                                            - Stock: <?php echo (int)$p['stock_quantity']; ?> (<?php echo stockLabel($p['stock_quantity']); ?>)
                                         </option>
                                     <?php endforeach; ?>
                                 </select>
@@ -836,9 +837,10 @@ try {
                                                                 data-stock="<?php echo $p['stock_quantity']; ?>"
                                                                 data-price="<?php echo $p['price']; ?>"
                                                                 data-barcode="<?php echo htmlspecialchars($p['barcode']); ?>"
-                                                                data-image="<?php echo htmlspecialchars($p['image']); ?>">
+                                                                data-image="<?php echo htmlspecialchars($p['image']); ?>"
+                                                                style="color:<?php echo stockStatus($p['stock_quantity']) === 'in' ? '#198754' : '#dc3545'; ?>">
                                                             <?php echo htmlspecialchars($p['label']); ?>
-                                                            - <?php echo (int)$p['stock_quantity'] <= 0 ? 'OUT OF STOCK' : 'Stock: ' . (int)$p['stock_quantity']; ?> - $<?php echo number_format($p['price'], 2); ?>
+                                                            - <?php echo (int)$p['stock_quantity'] <= 0 ? 'OUT OF STOCK' : 'Stock: ' . (int)$p['stock_quantity'] . ' (' . stockLabel($p['stock_quantity']) . ')'; ?> - $<?php echo number_format($p['price'], 2); ?>
                                                         </option>
                                                     <?php endforeach; ?>
                                                 </select>
@@ -926,12 +928,13 @@ try {
                                                 </div>
                                             </div>
                                             <div class="mt-3">
-                                                <a href="https://wa.me/" id="shareOrderWhatsapp" class="btn btn-success w-100 disabled" target="_blank" rel="noopener noreferrer" aria-disabled="true">
-                                                    <i class="bi bi-whatsapp me-2"></i> Send Order on WhatsApp
-                                                </a>
+                                                <button type="button" id="sendQuotationBtn" class="btn btn-success w-100" disabled>
+                                                    <i class="bi bi-whatsapp me-2"></i> Save quotation and send on WhatsApp
+                                                </button>
                                                 <small class="form-text text-muted d-block mt-2">
-                                                    Add products to enable. WhatsApp opens a draft; the sale is recorded only when you complete it in the POS.
+                                                    Add products to enable. The quotation is saved (stock is not reduced) and WhatsApp opens with it ready to send. It is valid for 30 days.
                                                 </small>
+                                                <div id="quotationStatus" class="small mt-2" role="status" aria-live="polite"></div>
                                             </div>
                                         </div>
                                     </div>
@@ -1378,18 +1381,14 @@ try {
             const emptyCart = document.getElementById('emptyCart');
             const cartSummary = document.getElementById('cartSummary');
             const completeSaleBtn = document.getElementById('completeSaleBtn');
-            const whatsappOrderLink = document.getElementById('shareOrderWhatsapp');
-            
+            const quotationBtn = document.getElementById('sendQuotationBtn');
+
             if (cart.length === 0) {
                 emptyCart.style.display = 'block';
                 cartSummary.style.display = 'none';
                 completeSaleBtn.disabled = true;
                 document.getElementById('footerTotal').textContent = '0.00';
-                if (whatsappOrderLink) {
-                    whatsappOrderLink.classList.add('disabled');
-                    whatsappOrderLink.setAttribute('aria-disabled', 'true');
-                    whatsappOrderLink.href = 'https://wa.me/';
-                }
+                if (quotationBtn) quotationBtn.disabled = true;
                 return;
             }
             
@@ -1441,30 +1440,52 @@ try {
             // Update hidden input for form submission
             document.getElementById('cartItemsInput').value = JSON.stringify(cart);
 
-            if (whatsappOrderLink) {
-                const customerName = document.querySelector('#stockOutForm [name="customer_name"]').value.trim();
-                const customerPhone = document.querySelector('#stockOutForm [name="customer_phone"]').value.replace(/\D/g, '');
-                const orderLines = cart.map(item =>
-                    `- ${item.name} x ${item.quantity} @ $${item.price.toFixed(2)} = $${item.total.toFixed(2)}`
-                );
-                const message = [
-                    'Hello, I would like to place this order:',
-                    '',
-                    ...orderLines,
-                    '',
-                    `Total: $${subtotal.toFixed(2)}`,
-                    customerName ? `Customer name: ${customerName}` : '',
-                    '',
-                    'Please confirm availability and payment/delivery details.'
-                ].filter(Boolean).join('\n');
-
-                const recipient = customerPhone.length >= 8 && customerPhone.length <= 15 ? `${customerPhone}?` : '?';
-                whatsappOrderLink.href = `https://wa.me/${recipient}text=${encodeURIComponent(message)}`;
-                whatsappOrderLink.classList.remove('disabled');
-                whatsappOrderLink.setAttribute('aria-disabled', 'false');
-            }
+            if (quotationBtn) quotationBtn.disabled = false;
         }
         
+        // Save the quotation (stock is not reduced) and open WhatsApp with the message ready to send
+        const sendQuotationBtn = document.getElementById('sendQuotationBtn');
+        if (sendQuotationBtn) {
+            sendQuotationBtn.addEventListener('click', async () => {
+                const form = document.getElementById('stockOutForm');
+                const status = document.getElementById('quotationStatus');
+                const name = form.querySelector('[name="customer_name"]').value.trim();
+                const phone = form.querySelector('[name="customer_phone"]').value.trim();
+                const csrf = form.querySelector('[name="csrf_token"]').value;
+                sendQuotationBtn.disabled = true;
+                status.className = 'small mt-2';
+                status.textContent = 'Saving quotation…';
+                try {
+                    const response = await fetch('api/quotations.php', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+                        body: JSON.stringify({
+                            action: 'create',
+                            customer_name: name,
+                            customer_phone: phone,
+                            items: cart.map(item => ({ product_id: item.product_id, quantity: item.quantity }))
+                        })
+                    });
+                    const data = await response.json();
+                    if (!data.success) throw new Error(data.message || 'The quotation could not be saved.');
+                    status.replaceChildren();
+                    status.append(`${data.quote_number} saved. WhatsApp is opening. `);
+                    const link = document.createElement('a');
+                    link.href = data.whatsapp_link;
+                    link.target = '_blank';
+                    link.rel = 'noopener noreferrer';
+                    link.textContent = 'Open WhatsApp';
+                    status.append(link);
+                    window.open(data.whatsapp_link, '_blank', 'noopener');
+                } catch (error) {
+                    status.className = 'small mt-2 text-danger';
+                    status.textContent = error.message;
+                } finally {
+                    sendQuotationBtn.disabled = cart.length === 0;
+                }
+            });
+        }
+
         // Form submission handler
         const stockOutForm = document.getElementById('stockOutForm');
         if (stockOutForm) {

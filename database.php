@@ -17,6 +17,7 @@ requireRole(['admin']);
 $database = new Database();
 $db = $database->getConnection();
 
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     handleProductManagementPost($db, new FileHandler(), new RateLimiter($db)); // always redirects
 }
@@ -73,7 +74,7 @@ $withHistory = productsWithHistory($db, array_column($products, 'id'));
 // Summary figures
 $summary = $db->query(
     "SELECT COUNT(*) AS total, SUM(is_active = 1) AS active, SUM(is_active = 0) AS archived,
-            SUM(is_active = 1 AND stock_quantity <= reorder_level) AS low_stock,
+            SUM(is_active = 1 AND stock_quantity <= " . STOCK_LOW_THRESHOLD . ") AS low_stock,
             COALESCE(SUM(CASE WHEN is_active = 1 THEN stock_quantity * cost_price END), 0) AS stock_value
      FROM products"
 )->fetch(PDO::FETCH_ASSOC);
@@ -122,6 +123,32 @@ $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.0/font/bootstrap-icons.css">
     <link rel="stylesheet" href="css/style.css">
+    <style>
+        /* Nine columns sized to fit the card: no sideways scrolling */
+        #dbProductsTable { table-layout: fixed; width: 100%; }
+        #dbProductsTable > :not(caption) > * > * { padding: .6rem .45rem; font-size: .9rem; vertical-align: middle; }
+        #dbProductsTable .db-c-check { width: 4%; }
+        #dbProductsTable th:nth-child(2) { width: 27%; }
+        #dbProductsTable th:nth-child(3), #dbProductsTable th:nth-child(4) { width: 12%; }
+        #dbProductsTable th:nth-child(5), #dbProductsTable th:nth-child(6) { width: 9%; }
+        #dbProductsTable th:nth-child(7) { width: 8%; }
+        #dbProductsTable th:nth-child(8) { width: 9%; }
+        #dbProductsTable .db-c-act { width: 7%; }
+        .db-product { display: flex; align-items: center; gap: .5rem; min-width: 0; }
+        .db-product-text { min-width: 0; }
+        .db-product-text a { overflow-wrap: anywhere; }
+        /* Vertical three-dot button; its actions slide out to the left */
+        .db-c-act { position: relative; text-align: right; }
+        .db-row { position: relative; display: inline-flex; align-items: center; justify-content: flex-end; }
+        .db-kebab { width: 32px; height: 32px; display: inline-grid; place-items: center; border: 1px solid var(--bs-border-color); background: var(--bs-body-bg); color: var(--bs-body-color); border-radius: .375rem; }
+        .db-kebab:hover { background: rgba(127,127,127,.15); }
+        .db-strip { position: absolute; top: 50%; right: 40px; display: flex; gap: 4px; padding: 4px; background: var(--bs-body-bg); border: 1px solid var(--bs-border-color); border-radius: .5rem; box-shadow: 0 6px 18px rgba(0,0,0,.18); white-space: nowrap; transform: translate(18px, -50%); opacity: 0; pointer-events: none; transition: transform .22s ease, opacity .18s ease; z-index: 5; }
+        .db-row.db-open { z-index: 10; }
+        .db-row.db-open .db-strip { transform: translate(0, -50%); opacity: 1; pointer-events: auto; }
+        .db-icon { width: 30px; height: 30px; display: inline-grid; place-items: center; border: 0; background: transparent; border-radius: .375rem; color: var(--bs-body-color); text-decoration: none; }
+        .db-icon:hover { background: rgba(127,127,127,.15); }
+        @media (prefers-reduced-motion: reduce) { .db-strip { transition: none; } }
+    </style>
 </head>
 <body>
     <?php include 'includes/navbar.php'; ?>
@@ -136,14 +163,24 @@ $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
                         <h1 class="h2 mb-0"><i class="bi bi-database"></i> Database</h1>
                         <div class="text-muted small">Central product management: add, edit, price, stock, categories and removal.</div>
                     </div>
-                    <div class="d-flex flex-wrap gap-2 page-actions">
-                        <div class="btn-group" id="dbBulkRestore" hidden>
-                            <span class="btn btn-outline-secondary" id="dbBulkCount">0 selected</span>
-                            <button type="button" class="btn btn-success" onclick="dbBulkRestore()"><i class="bi bi-arrow-counterclockwise me-1"></i> Restore selected</button>
+                    <div class="d-flex flex-wrap gap-2 page-actions align-items-center">
+                        <span class="badge text-bg-light border fs-6 fw-normal px-3 py-2" id="dbBulkCount" aria-live="polite">0 selected</span>
+                        <div class="dropdown">
+                            <button type="button" class="btn btn-primary dropdown-toggle" data-bs-toggle="dropdown" aria-expanded="false" id="dbActionsBtn">
+                                <i class="bi bi-three-dots"></i> Actions
+                            </button>
+                            <ul class="dropdown-menu dropdown-menu-end shadow">
+                                <li><button class="dropdown-item" type="button" onclick="dbScanToAdd()"><i class="bi bi-upc-scan me-2"></i>Add product (scan barcode)</button></li>
+                                <li><hr class="dropdown-divider"></li>
+                                <li><button class="dropdown-item" type="button" onclick="dbSelectArchivedOnPage()"><i class="bi bi-check2-square me-2"></i>Select all archived on this page</button></li>
+                                <li><button class="dropdown-item" type="button" onclick="dbClearSelection()"><i class="bi bi-square me-2"></i>Clear selection</button></li>
+                                <li><hr class="dropdown-divider"></li>
+                                <li><button class="dropdown-item" type="button" id="dbMenuRestore" onclick="dbBulkRestore()"><i class="bi bi-arrow-counterclockwise me-2"></i>Restore selected</button></li>
+                                <li><button class="dropdown-item text-danger" type="button" id="dbMenuPurge" onclick="dbOpenPurgeBulk()"><i class="bi bi-trash-fill me-2"></i>Delete selected permanently</button></li>
+                                <li><hr class="dropdown-divider"></li>
+                                <li><button class="dropdown-item text-danger fw-semibold" type="button" id="dbMenuPurgeAll" onclick="dbOpenPurgeAll()"><i class="bi bi-exclamation-octagon me-2"></i>Delete ALL archived permanently</button></li>
+                            </ul>
                         </div>
-                        <button type="button" class="btn btn-primary" onclick="dbOpenProductForm(null)">
-                            <i class="bi bi-plus-lg me-1"></i> Add Product
-                        </button>
                     </div>
                 </div>
 
@@ -225,8 +262,7 @@ $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
                             <table class="table table-hover align-middle mb-0" id="dbProductsTable">
                                 <thead>
                                     <tr>
-                                        <th style="width:36px"><input type="checkbox" id="dbSelectAll" aria-label="Select all archived products on this page" onchange="dbToggleAll(this)"></th>
-                                        <th>Image</th>
+                                        <th class="db-c-check"><input type="checkbox" id="dbSelectAll" aria-label="Select all archived products on this page" onchange="dbToggleAll(this)"></th>
                                         <th>Product</th>
                                         <th>Category</th>
                                         <th>Supplier</th>
@@ -234,19 +270,21 @@ $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
                                         <th class="text-end">Price</th>
                                         <th class="text-end">Stock</th>
                                         <th>Status</th>
-                                        <th>Actions</th>
+                                        <th class="db-c-act"><span class="visually-hidden">Actions</span></th>
                                     </tr>
                                 </thead>
                                 <tbody>
                                 <?php if (!$products): ?>
-                                    <tr><td colspan="10" class="text-center text-muted py-5">
+                                    <tr><td colspan="9" class="text-center text-muted py-5">
                                         <i class="bi bi-inbox fs-1 d-block"></i>
                                         <?php echo ($q !== '' || $categoryFilter !== '') ? 'No products match your search.' : ($status === 'archived' ? 'There are no archived products.' : 'No products yet. Press "Add Product" to create one.'); ?>
                                     </td></tr>
                                 <?php endif; ?>
                                 <?php foreach ($products as $p):
                                     $active = (int)$p['is_active'] === 1;
-                                    $low = $active && (int)$p['stock_quantity'] <= (int)$p['reorder_level'];
+                                    $low = $active && stockStatus($p['stock_quantity']) !== 'in';
+                                    $locked = !empty($withHistory[(int)$p['id']]);
+                                    $nm = $h($p['product_name']);
                                     $json = json_encode([
                                         'id' => (int)$p['id'], 'product_name' => $p['product_name'], 'description' => (string)$p['description'],
                                         'category_id' => $p['category_id'] === null ? '' : (string)$p['category_id'],
@@ -257,51 +295,43 @@ $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
                                     ], JSON_UNESCAPED_UNICODE);
                                 ?>
                                     <tr data-product="<?php echo $h($json); ?>">
-                                        <td><?php if (!$active): ?><input type="checkbox" class="db-archived-check" value="<?php echo (int)$p['id']; ?>" aria-label="Select <?php echo $h($p['product_name']); ?>" onchange="dbUpdateBulk()"><?php endif; ?></td>
+                                        <td class="db-c-check"><?php if (!$active): ?><input type="checkbox" class="db-archived-check" value="<?php echo (int)$p['id']; ?>" aria-label="Select <?php echo $nm; ?>" onchange="dbUpdateBulk()"><?php endif; ?></td>
                                         <td>
-                                            <?php if ($p['image']): ?>
-                                                <img src="uploads/<?php echo $h($p['image']); ?>" alt="" width="48" height="48" class="rounded" style="object-fit:cover" loading="lazy">
-                                            <?php else: ?>
-                                                <span class="d-inline-flex align-items-center justify-content-center rounded bg-light text-muted" style="width:48px;height:48px"><i class="bi bi-image"></i></span>
-                                            <?php endif; ?>
-                                        </td>
-                                        <td>
-                                            <a href="product_detail.php?id=<?php echo (int)$p['id']; ?>" class="fw-semibold text-decoration-none"><?php echo $h($p['product_name']); ?></a>
-                                            <?php if ($p['description']): ?>
-                                                <div class="small text-muted text-truncate" style="max-width:260px"><?php echo $h($p['description']); ?></div>
-                                            <?php endif; ?>
-                                            <div class="small text-muted">ID <?php echo (int)$p['id']; ?> · <i class="bi bi-upc"></i> <?php echo $h($p['barcode'] ?: 'no barcode'); ?></div>
+                                            <div class="db-product">
+                                                <?php if ($p['image']): ?>
+                                                    <img src="uploads/<?php echo $h($p['image']); ?>" alt="" width="36" height="36" class="rounded flex-shrink-0" style="object-fit:cover" loading="lazy">
+                                                <?php else: ?>
+                                                    <span class="d-inline-flex align-items-center justify-content-center rounded bg-light text-muted flex-shrink-0" style="width:36px;height:36px"><i class="bi bi-image"></i></span>
+                                                <?php endif; ?>
+                                                <div class="db-product-text">
+                                                    <a href="product_detail.php?id=<?php echo (int)$p['id']; ?>" class="fw-semibold text-decoration-none"><?php echo $nm; ?></a>
+                                                    <div class="small text-muted">ID <?php echo (int)$p['id']; ?> · <i class="bi bi-upc"></i> <?php echo $h($p['barcode'] ?: 'no barcode'); ?></div>
+                                                </div>
+                                            </div>
                                         </td>
                                         <td><?php echo $p['category_name'] !== null ? $h($p['category_name']) : '<span class="text-muted">None</span>'; ?></td>
                                         <td><?php echo $p['supplier_name'] !== null ? $h($p['supplier_name']) : '<span class="text-muted">None</span>'; ?></td>
                                         <td class="text-end">$<?php echo number_format((float)$p['cost_price'], 2); ?></td>
                                         <td class="text-end fw-semibold">$<?php echo number_format((float)$p['price'], 2); ?></td>
-                                        <td class="text-end"><span class="badge <?php echo !$active ? 'db-badge-archived' : ($low ? 'bg-warning text-dark' : 'bg-success'); ?>"><?php echo (int)$p['stock_quantity']; ?></span></td>
+                                        <td class="text-end"><?php echo $active ? stockBadge($p['stock_quantity']) : '<span class="badge db-badge-archived">' . (int)$p['stock_quantity'] . '</span>'; ?></td>
                                         <td><span class="badge <?php echo $active ? 'bg-success' : 'db-badge-archived'; ?>"><?php echo $active ? 'Active' : 'Archived'; ?></span></td>
-                                        <td>
-                                            <div class="d-flex flex-wrap gap-1">
-                                                <a class="btn btn-sm btn-outline-secondary db-act" href="product_detail.php?id=<?php echo (int)$p['id']; ?>" title="View details" aria-label="View <?php echo $h($p['product_name']); ?>"><i class="bi bi-eye"></i></a>
-                                                <button type="button" class="btn btn-sm btn-outline-secondary db-act text-primary" onclick="dbOpenProductForm(this)" title="Edit" aria-label="Edit <?php echo $h($p['product_name']); ?>"><i class="bi bi-pencil"></i></button>
-                                                <?php $locked = !empty($withHistory[(int)$p['id']]); ?>
-                                                <?php if ($active): ?>
-                                                    <button type="button" class="btn btn-sm btn-outline-secondary db-act text-success" onclick="dbOpenStock(this)" title="Change stock quantity" aria-label="Change stock for <?php echo $h($p['product_name']); ?>"><i class="bi bi-plus-slash-minus"></i></button>
-                                                    <button type="button" class="btn btn-sm btn-outline-secondary db-act text-warning" onclick="dbOpenConfirm(this, 'archive')" title="Archive (hide from sale, keep history)" aria-label="Archive <?php echo $h($p['product_name']); ?>"><i class="bi bi-archive"></i></button>
-                                                <?php else: ?>
-                                                    <form method="POST" class="d-inline">
-                                                        <input type="hidden" name="csrf_token" value="<?php echo $h($csrf); ?>">
-                                                        <input type="hidden" name="action" value="restore">
-                                                        <input type="hidden" name="product_id" value="<?php echo (int)$p['id']; ?>">
-                                                        <input type="hidden" name="return_query" value="<?php echo $h($returnQuery); ?>">
-                                                        <button type="submit" class="btn btn-sm btn-outline-secondary db-act text-success" title="Restore" aria-label="Restore <?php echo $h($p['product_name']); ?>"><i class="bi bi-arrow-counterclockwise"></i></button>
-                                                    </form>
-                                                <?php endif; ?>
-                                                <?php if ($locked): ?>
-                                                    <span class="d-inline-block" tabindex="0" title="Linked to invoices, sales or stock records: it cannot be deleted. Archive it instead.">
-                                                        <button type="button" class="btn btn-sm btn-outline-secondary db-act" disabled aria-label="Delete unavailable: product has history"><i class="bi bi-lock"></i></button>
-                                                    </span>
-                                                <?php else: ?>
-                                                    <button type="button" class="btn btn-sm btn-outline-secondary db-act text-danger" onclick="dbOpenConfirm(this, 'delete')" title="Delete permanently (no history)" aria-label="Delete <?php echo $h($p['product_name']); ?> permanently"><i class="bi bi-trash"></i></button>
-                                                <?php endif; ?>
+                                        <td class="db-c-act">
+                                            <div class="db-row" data-db-row>
+                                                <div class="db-strip" role="group" aria-label="Actions for <?php echo $nm; ?>">
+                                                    <a class="db-icon" href="product_detail.php?id=<?php echo (int)$p['id']; ?>" title="View details" aria-label="View <?php echo $nm; ?>"><i class="bi bi-eye"></i></a>
+                                                    <button type="button" class="db-icon" onclick="dbOpenProductForm(this)" title="Edit" aria-label="Edit <?php echo $nm; ?>"><i class="bi bi-pencil"></i></button>
+                                                    <?php if ($active): ?>
+                                                        <button type="button" class="db-icon" onclick="dbOpenStock(this)" title="Change stock" aria-label="Change stock for <?php echo $nm; ?>"><i class="bi bi-plus-slash-minus"></i></button>
+                                                        <button type="button" class="db-icon" onclick="dbOpenConfirm(this, 'archive')" title="Archive" aria-label="Archive <?php echo $nm; ?>"><i class="bi bi-archive"></i></button>
+                                                        <?php if (!$locked): ?>
+                                                            <button type="button" class="db-icon text-danger" onclick="dbOpenConfirm(this, 'delete')" title="Delete permanently" aria-label="Delete <?php echo $nm; ?> permanently"><i class="bi bi-trash"></i></button>
+                                                        <?php endif; ?>
+                                                    <?php else: ?>
+                                                        <button type="button" class="db-icon text-success" onclick="dbRestoreOne(<?php echo (int)$p['id']; ?>)" title="Restore" aria-label="Restore <?php echo $nm; ?>"><i class="bi bi-arrow-counterclockwise"></i></button>
+                                                        <button type="button" class="db-icon text-danger" onclick="dbOpenPurge(this)" title="Delete permanently" aria-label="Delete <?php echo $nm; ?> permanently"><i class="bi bi-trash-fill"></i></button>
+                                                    <?php endif; ?>
+                                                </div>
+                                                <button type="button" class="db-kebab" aria-expanded="false" aria-label="More actions for <?php echo $nm; ?>"><i class="bi bi-three-dots-vertical"></i></button>
                                             </div>
                                         </td>
                                     </tr>
@@ -325,6 +355,7 @@ $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
                     <?php endif; ?>
                 </div>
             </main>
+
     </div>
 
     <!-- Add / Edit product -->
@@ -387,7 +418,8 @@ $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
                                 <label class="form-label" for="dbBarcode">Barcode</label>
                                 <div class="input-group">
                                     <input type="text" class="form-control" id="dbBarcode" name="barcode" maxlength="100" autocomplete="off" placeholder="Scan, type, or Generate">
-                                    <button type="button" class="btn btn-outline-primary" onclick="posGenerateBarcode('dbBarcode', this)"><i class="bi bi-upc"></i> Generate</button>
+                                    <button type="button" class="btn btn-outline-primary" onclick="dbScanIntoForm()" title="Scan with the phone camera"><i class="bi bi-upc-scan"></i> Scan</button>
+                                    <button type="button" class="btn btn-outline-secondary" onclick="posGenerateBarcode('dbBarcode', this)" title="Create a new barcode for a product without one"><i class="bi bi-upc"></i> Generate</button>
                                 </div>
                                 <div class="form-text" id="dbBarcodeHelp">Leave empty to create one automatically.</div>
                             </div>
@@ -511,6 +543,70 @@ $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
         <input type="hidden" name="return_query" value="<?php echo $h($returnQuery); ?>">
     </form>
 
+    <!-- Permanently delete ONE archived product: the exact name must be typed -->
+    <div class="modal fade" id="dbPurgeModal" tabindex="-1" aria-labelledby="dbPurgeTitle" aria-hidden="true">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <form method="POST" id="dbPurgeForm">
+                    <input type="hidden" name="csrf_token" value="<?php echo $h($csrf); ?>">
+                    <input type="hidden" name="action" value="purge_permanently">
+                    <input type="hidden" name="product_id" id="dbPurgeId">
+                    <input type="hidden" name="return_query" value="<?php echo $h($returnQuery); ?>">
+                    <div class="modal-header">
+                        <h5 class="modal-title text-danger" id="dbPurgeTitle"><i class="bi bi-trash-fill"></i> Delete permanently</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <p class="mb-2">This deletes <strong id="dbPurgeName"></strong> from the database, along with its stock history and its sales and purchase records. Those sales and purchase records are kept but no longer linked to the product.</p>
+                        <p class="small mb-3">Before anything is removed, a backup of all of it is saved to the <code>backups/products</code> folder. <strong>The product itself cannot be restored from the POS.</strong></p>
+                        <label class="form-label" for="dbPurgeConfirm">Type the product name to confirm</label>
+                        <input type="text" class="form-control" id="dbPurgeConfirm" name="confirm_name" autocomplete="off" required>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-danger" id="dbPurgeSubmit" disabled><i class="bi bi-trash-fill"></i> Delete permanently</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- Permanently delete several archived products: type DELETE -->
+    <div class="modal fade" id="dbPurgeBulkModal" tabindex="-1" aria-labelledby="dbPurgeBulkTitle" aria-hidden="true">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <form method="POST" id="dbPurgeBulkForm">
+                    <input type="hidden" name="csrf_token" value="<?php echo $h($csrf); ?>">
+                    <input type="hidden" name="action" id="dbPurgeBulkAction" value="purge_bulk">
+                    <input type="hidden" name="product_ids" id="dbPurgeBulkIds">
+                    <input type="hidden" name="return_query" value="<?php echo $h($returnQuery); ?>">
+                    <div class="modal-header">
+                        <h5 class="modal-title text-danger" id="dbPurgeBulkTitle"><i class="bi bi-trash-fill"></i> Delete selected permanently</h5>
+                        <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                    </div>
+                    <div class="modal-body">
+                        <p class="mb-2">Permanently delete <strong id="dbPurgeBulkCount"></strong> archived product(s), with their stock history. Their sales and purchase records are kept, unlinked from the products.</p>
+                        <p class="small mb-3">A backup of each product is saved to <code>backups/products</code> first. If any one fails, none of them are deleted. <strong>This cannot be undone from the POS.</strong></p>
+                        <label class="form-label" for="dbPurgeBulkConfirm">Type DELETE to confirm</label>
+                        <input type="text" class="form-control" id="dbPurgeBulkConfirm" name="confirm_text" autocomplete="off" required>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Cancel</button>
+                        <button type="submit" class="btn btn-danger" id="dbPurgeBulkSubmit" disabled><i class="bi bi-trash-fill"></i> Delete permanently</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- Restore an archived product found by scanning -->
+    <form method="POST" id="dbRestoreForm" hidden>
+        <input type="hidden" name="csrf_token" value="<?php echo $h($csrf); ?>">
+        <input type="hidden" name="action" value="restore">
+        <input type="hidden" name="product_id" id="dbRestoreId">
+        <input type="hidden" name="return_query" value="<?php echo $h($returnQuery); ?>">
+    </form>
+
     <?php include 'includes/chatbot.php'; ?>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
     <script>
@@ -623,11 +719,83 @@ $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
             setTimeout(() => { btn.disabled = true; btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1"></span> Saving…'; }, 0);
         }));
 
-        // Bulk restore of archived products
+        // Permanent deletion: the submit button stays disabled until the typed text matches exactly
+        window.dbOpenPurge = function (button) {
+            const p = rowData(button);
+            $('dbPurgeId').value = p.id;
+            $('dbPurgeName').textContent = p.product_name;
+            $('dbPurgeConfirm').value = '';
+            $('dbPurgeConfirm').dataset.expected = p.product_name;
+            $('dbPurgeSubmit').disabled = true;
+            bootstrap.Modal.getOrCreateInstance($('dbPurgeModal')).show();
+        };
+        $('dbPurgeConfirm').addEventListener('input', function () {
+            $('dbPurgeSubmit').disabled = this.value.trim() !== this.dataset.expected;
+        });
+        $('dbPurgeForm').addEventListener('submit', function (e) {
+            if ($('dbPurgeConfirm').value.trim() !== $('dbPurgeConfirm').dataset.expected) e.preventDefault();
+        });
+
+        window.dbOpenPurgeBulk = function () {
+            const ids = [...document.querySelectorAll('.db-archived-check:checked')].map((c) => c.value);
+            if (!ids.length) return;
+            $('dbPurgeBulkAction').value = 'purge_bulk';
+            $('dbPurgeBulkIds').value = ids.join(',');
+            $('dbPurgeBulkCount').textContent = ids.length + ' selected archived product(s)';
+            $('dbPurgeBulkConfirm').value = '';
+            $('dbPurgeBulkSubmit').disabled = true;
+            bootstrap.Modal.getOrCreateInstance($('dbPurgeBulkModal')).show();
+        };
+        $('dbPurgeBulkConfirm').addEventListener('input', function () {
+            $('dbPurgeBulkSubmit').disabled = this.value.trim() !== 'DELETE';
+        });
+        $('dbPurgeBulkForm').addEventListener('submit', function (e) {
+            if ($('dbPurgeBulkConfirm').value.trim() !== 'DELETE') e.preventDefault();
+        });
+
+        // Action menus open on top of everything (not clipped by the scrolling table)
+        bootstrap.Dropdown.getOrCreateInstance($('dbActionsBtn'), { popperConfig: (def) => ({ ...def, strategy: 'fixed' }) });
+
+        // Row actions: the three-dot button slides that row's actions out to the left (one row open at a time)
+        function closeRowActions(except) {
+            document.querySelectorAll('[data-db-row].db-open').forEach((r) => {
+                if (r === except) return;
+                r.classList.remove('db-open');
+                r.querySelector('.db-kebab').setAttribute('aria-expanded', 'false');
+            });
+        }
+        document.querySelectorAll('[data-db-row] .db-kebab').forEach((kebab) => {
+            kebab.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const row = kebab.closest('[data-db-row]');
+                const open = !row.classList.contains('db-open');
+                closeRowActions(row);
+                row.classList.toggle('db-open', open);
+                kebab.setAttribute('aria-expanded', String(open));
+            });
+        });
+        document.addEventListener('click', (e) => {
+            if (!e.target.closest('[data-db-row]')) closeRowActions(null);
+        });
+        document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeRowActions(null); });
+
+        // Selection of archived products on this page (the Actions menu uses these)
         window.dbUpdateBulk = function () {
             const n = document.querySelectorAll('.db-archived-check:checked').length;
-            $('dbBulkRestore').hidden = n === 0;
+            const total = document.querySelectorAll('.db-archived-check').length;
             $('dbBulkCount').textContent = n + ' selected';
+            ['dbMenuRestore', 'dbMenuPurge'].forEach((id) => { $(id).disabled = n === 0; });
+            const all = $('dbSelectAll');
+            all.checked = total > 0 && n === total;
+            all.indeterminate = n > 0 && n < total;
+        };
+        window.dbSelectArchivedOnPage = function () {
+            document.querySelectorAll('.db-archived-check').forEach((c) => { c.checked = true; });
+            dbUpdateBulk();
+        };
+        window.dbClearSelection = function () {
+            document.querySelectorAll('.db-archived-check').forEach((c) => { c.checked = false; });
+            dbUpdateBulk();
         };
         window.dbToggleAll = function (box) {
             document.querySelectorAll('.db-archived-check').forEach((c) => { c.checked = box.checked; });
@@ -639,10 +807,138 @@ $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
             $('dbBulkIds').value = ids.join(',');
             $('dbBulkForm').submit();
         };
+        // Restore one archived product (from its row's Actions menu)
+        window.dbRestoreOne = function (id) {
+            $('dbRestoreId').value = id;
+            $('dbRestoreForm').submit();
+        };
+        // Delete EVERY archived product, whatever the page or filter. Needs the word DELETE.
+        window.dbOpenPurgeAll = function () {
+            const total = <?php echo (int)$summary['archived']; ?>;
+            if (total === 0) { alert('There are no archived products to delete.'); return; }
+            $('dbPurgeBulkAction').value = 'purge_all_archived';
+            $('dbPurgeBulkIds').value = '';
+            $('dbPurgeBulkCount').textContent = 'all ' + total + ' archived';
+            $('dbPurgeBulkConfirm').value = '';
+            $('dbPurgeBulkSubmit').disabled = true;
+            bootstrap.Modal.getOrCreateInstance($('dbPurgeBulkModal')).show();
+        };
         if (!document.querySelector('.db-archived-check')) { $('dbSelectAll').hidden = true; }
+        dbUpdateBulk();
 
-        // Open the Add form directly from links such as database.php?new=1
-        if (new URLSearchParams(location.search).get('new') === '1') dbOpenProductForm(null);
+        /* ── Adding products by scanning the barcode with the phone camera ── */
+        let afterScanner = null; // what to open once the scanner has finished closing
+        const scannerClosed = () => { const next = afterScanner; afterScanner = null; if (next) next(); };
+        const thenClose = (ctrl, next) => { afterScanner = next; ctrl.close(); };
+
+        function lookup(code) {
+            return fetch('api/get_product_by_barcode.php?mode=manage&barcode=' + encodeURIComponent(code), { credentials: 'same-origin', cache: 'no-store' })
+                .then((r) => r.json().catch(() => ({ success: false, message: 'The server sent an unexpected reply.' })));
+        }
+
+        // A result box: a line of text plus buttons.
+        function resultBox(lines, buttons) {
+            const box = document.createElement('div');
+            lines.forEach((line, i) => {
+                const d = document.createElement('div');
+                if (i === 0) d.className = 'fw-semibold';
+                d.textContent = line;
+                box.append(d);
+            });
+            const row = document.createElement('div');
+            row.className = 'd-flex flex-wrap gap-2 mt-2';
+            buttons.forEach(([label, cls, onClick]) => {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.className = 'btn btn-sm ' + cls;
+                b.textContent = label;
+                b.addEventListener('click', onClick);
+                row.append(b);
+            });
+            box.append(row);
+            return box;
+        }
+
+        function openAddForm(barcode) {
+            dbOpenProductForm(null);
+            if (barcode) {
+                $('dbBarcode').value = barcode;
+                $('dbBarcodeHelp').textContent = 'Scanned from the product label.';
+            }
+            setTimeout(() => $('dbName').focus(), 400);
+        }
+
+        window.dbScanToAdd = function () {
+            POSScanner.open({
+                title: 'Add product: scan its barcode',
+                hint: 'Point the back camera at the barcode on the product or its box.',
+                manualLabel: 'Continue',
+                onClose: scannerClosed,
+                buttons: [{ label: 'Product has no barcode', className: 'btn-outline-primary', onClick: (ctrl) => thenClose(ctrl, () => openAddForm('')) }],
+                onScan(code, ctrl) {
+                    ctrl.busy(true);
+                    lookup(code).then((data) => {
+                        ctrl.busy(false);
+                        const p = data.product;
+                        if (data.status === 'not_found') {
+                            thenClose(ctrl, () => openAddForm(data.barcode));
+                        } else if (data.status === 'active') {
+                            ctrl.status(resultBox(
+                                [p.product_name + ' is already in the system.', 'Barcode ' + p.barcode + ' · ' + p.stock_quantity + ' in stock · $' + p.price],
+                                [['Add stock', 'btn-success', () => thenClose(ctrl, () => openStock(p))],
+                                 ['Edit product', 'btn-outline-primary', () => thenClose(ctrl, () => dbOpenProductForm(p))],
+                                 ['Scan another', 'btn-outline-secondary', () => { ctrl.status(''); ctrl.resume(); }]]
+                            ), 'info');
+                        } else if (data.status === 'archived') {
+                            ctrl.status(resultBox(
+                                [p.product_name + ' is archived (hidden from sale).', 'Barcode ' + p.barcode + '. Restore it to sell it again instead of adding it twice.'],
+                                [['Restore', 'btn-success', () => { $('dbRestoreId').value = p.id; $('dbRestoreForm').submit(); }],
+                                 ['Edit product', 'btn-outline-primary', () => thenClose(ctrl, () => dbOpenProductForm(p))],
+                                 ['Scan another', 'btn-outline-secondary', () => { ctrl.status(''); ctrl.resume(); }]]
+                            ), 'warning');
+                        } else {
+                            ctrl.status(data.message || 'The barcode could not be looked up. Try again.', 'danger');
+                            ctrl.resume();
+                        }
+                    }).catch(() => { ctrl.busy(false); ctrl.status('Network error. Check the connection and scan again.', 'danger'); ctrl.resume(); });
+                },
+            });
+        };
+
+        // "Scan" next to the barcode box: fill it from the camera, refusing a barcode another product already has.
+        window.dbScanIntoForm = function () {
+            const editingId = $('dbProductId').value ? parseInt($('dbProductId').value, 10) : null;
+            const pm = document.getElementById('dbProductModal');
+            pm.addEventListener('hidden.bs.modal', function openScanner() {
+                pm.removeEventListener('hidden.bs.modal', openScanner);
+                afterScanner = () => productModal().show(); // back to the form however the scanner closes
+                POSScanner.open({
+                    title: 'Scan the product barcode',
+                    manualLabel: 'Use this barcode',
+                    onClose: scannerClosed,
+                    onScan(code, ctrl) {
+                        ctrl.busy(true);
+                        lookup(code).then((data) => {
+                            ctrl.busy(false);
+                            const p = data.product;
+                            if (p && data.status !== 'not_found' && p.id !== editingId) {
+                                ctrl.status('Barcode ' + p.barcode + ' already belongs to "' + p.product_name + '"' + (p.is_active ? '' : ' (archived)') + '. Scan a different barcode.', 'danger');
+                                ctrl.resume();
+                                return;
+                            }
+                            if (!data.barcode && data.status !== 'not_found' && !p) { ctrl.status(data.message || 'Try again.', 'danger'); ctrl.resume(); return; }
+                            $('dbBarcode').value = data.barcode || code;
+                            $('dbBarcodeHelp').textContent = 'Scanned from the product label.';
+                            ctrl.close();
+                        }).catch(() => { ctrl.busy(false); ctrl.status('Network error. Check the connection and scan again.', 'danger'); ctrl.resume(); });
+                    },
+                });
+            });
+            productModal().hide();
+        };
+
+        // Open the Add flow directly from links such as database.php?new=1
+        if (new URLSearchParams(location.search).get('new') === '1') dbScanToAdd();
         const editProduct = <?php echo json_encode($editProduct, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?>;
         if (editProduct) dbOpenProductForm(editProduct);
     })();
