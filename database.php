@@ -17,6 +17,40 @@ requireRole(['admin']);
 $database = new Database();
 $db = $database->getConnection();
 
+/** A product row in the shape the Add/Edit and stock forms use. */
+function dbFormProduct(array $row): array
+{
+    return ['id' => (int)$row['id'], 'product_name' => $row['product_name'], 'description' => (string)$row['description'],
+        'category_id' => $row['category_id'] === null ? '' : (string)$row['category_id'],
+        'supplier_id' => $row['supplier_id'] === null ? '' : (string)$row['supplier_id'],
+        'price' => number_format((float)$row['price'], 2, '.', ''), 'cost_price' => number_format((float)$row['cost_price'], 2, '.', ''),
+        'reorder_level' => (int)$row['reorder_level'], 'barcode' => (string)$row['barcode'], 'image' => (string)$row['image'],
+        'stock_quantity' => (int)$row['stock_quantity'], 'is_active' => (int)$row['is_active'] === 1];
+}
+
+// database.php?lookup_barcode=CODE: which product (active or archived) has this barcode? Used by the camera scanner.
+if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['lookup_barcode'])) {
+    header('Content-Type: application/json');
+    header('Cache-Control: no-store');
+    $code = trim(is_string($_GET['lookup_barcode']) ? $_GET['lookup_barcode'] : '');
+    if ($code === '' || strlen($code) > 100) {
+        echo json_encode(['found' => false]);
+        exit;
+    }
+    $cols = 'id, product_name, description, category_id, supplier_id, price, cost_price, reorder_level, barcode, image, stock_quantity, is_active';
+    $st = $db->prepare("SELECT $cols FROM products WHERE barcode = ? ORDER BY is_active DESC, id LIMIT 1");
+    $st->execute([$code]);
+    $row = $st->fetch(PDO::FETCH_ASSOC);
+    // Cameras read a 14-digit GTIN such as 00195236160458 as the 13-digit EAN 195236160458 (and vice versa).
+    if (!$row && ctype_digit($code) && ltrim($code, '0') !== '') {
+        $st = $db->prepare("SELECT $cols FROM products WHERE TRIM(LEADING '0' FROM barcode) = ? ORDER BY is_active DESC, id LIMIT 1");
+        $st->execute([ltrim($code, '0')]);
+        $row = $st->fetch(PDO::FETCH_ASSOC);
+    }
+    echo json_encode($row ? ['found' => true, 'product' => dbFormProduct($row)] : ['found' => false], JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     handleProductManagementPost($db, new FileHandler(), new RateLimiter($db)); // always redirects
 }
@@ -97,10 +131,7 @@ if (ctype_digit((string)($_GET['edit'] ?? ''))) {
     $st = $db->prepare('SELECT id, product_name, description, category_id, supplier_id, price, cost_price, reorder_level, barcode, image, stock_quantity, is_active FROM products WHERE id = ?');
     $st->execute([(int)$_GET['edit']]);
     if ($row = $st->fetch(PDO::FETCH_ASSOC)) {
-        $editProduct = ['id' => (int)$row['id'], 'product_name' => $row['product_name'], 'description' => (string)$row['description'],
-            'category_id' => $row['category_id'] === null ? '' : (string)$row['category_id'], 'supplier_id' => $row['supplier_id'] === null ? '' : (string)$row['supplier_id'],
-            'price' => number_format((float)$row['price'], 2, '.', ''), 'cost_price' => number_format((float)$row['cost_price'], 2, '.', ''),
-            'reorder_level' => (int)$row['reorder_level'], 'barcode' => (string)$row['barcode'], 'image' => (string)$row['image'], 'stock_quantity' => (int)$row['stock_quantity'], 'is_active' => (int)$row['is_active'] === 1];
+        $editProduct = dbFormProduct($row);
     }
 }
 
@@ -124,6 +155,11 @@ $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
     <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.0/font/bootstrap-icons.css">
     <link rel="stylesheet" href="css/style.css">
+    <style>
+        .db-reader { width: 100%; max-width: 480px; margin: 0 auto; border-radius: .5rem; overflow: hidden; background: #111; }
+        .db-reader:empty { display: none; }
+        .db-reader video { width: 100% !important; height: auto !important; display: block; }
+    </style>
 </head>
 <body>
     <?php include 'includes/navbar.php'; ?>
@@ -143,6 +179,9 @@ $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
                             <span class="btn btn-outline-secondary" id="dbBulkCount">0 selected</span>
                             <button type="button" class="btn btn-success" onclick="dbBulkRestore()"><i class="bi bi-arrow-counterclockwise me-1"></i> Restore selected</button>
                         </div>
+                        <button type="button" class="btn btn-outline-primary" onclick="dbOpenScanner()" title="Scan a product's barcode or QR code with the camera">
+                            <i class="bi bi-upc-scan me-1"></i> Scan Product
+                        </button>
                         <button type="button" class="btn btn-primary" onclick="dbOpenProductForm(null)">
                             <i class="bi bi-plus-lg me-1"></i> Add Product
                         </button>
@@ -249,14 +288,7 @@ $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
                                 <?php foreach ($products as $p):
                                     $active = (int)$p['is_active'] === 1;
                                     $low = $active && (int)$p['stock_quantity'] <= (int)$p['reorder_level'];
-                                    $json = json_encode([
-                                        'id' => (int)$p['id'], 'product_name' => $p['product_name'], 'description' => (string)$p['description'],
-                                        'category_id' => $p['category_id'] === null ? '' : (string)$p['category_id'],
-                                        'supplier_id' => $p['supplier_id'] === null ? '' : (string)$p['supplier_id'],
-                                        'price' => number_format((float)$p['price'], 2, '.', ''), 'cost_price' => number_format((float)$p['cost_price'], 2, '.', ''),
-                                        'reorder_level' => (int)$p['reorder_level'], 'barcode' => (string)$p['barcode'], 'image' => (string)$p['image'],
-                                        'stock_quantity' => (int)$p['stock_quantity'], 'is_active' => (int)$p['is_active'] === 1,
-                                    ], JSON_UNESCAPED_UNICODE);
+                                    $json = json_encode(dbFormProduct($p), JSON_UNESCAPED_UNICODE);
                                 ?>
                                     <tr data-product="<?php echo $h($json); ?>">
                                         <td><?php if (!$active): ?><input type="checkbox" class="db-archived-check" value="<?php echo (int)$p['id']; ?>" aria-label="Select <?php echo $h($p['product_name']); ?>" onchange="dbUpdateBulk()"><?php endif; ?></td>
@@ -389,9 +421,18 @@ $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
                                 <label class="form-label" for="dbBarcode">Barcode</label>
                                 <div class="input-group">
                                     <input type="text" class="form-control" id="dbBarcode" name="barcode" maxlength="100" autocomplete="off" placeholder="Scan, type, or Generate">
+                                    <button type="button" class="btn btn-outline-primary" id="dbBarcodeCameraBtn" onclick="dbScanIntoBarcode()" title="Scan the barcode with the camera" aria-label="Scan the barcode with the camera"><i class="bi bi-camera"></i></button>
                                     <button type="button" class="btn btn-outline-primary" onclick="posGenerateBarcode('dbBarcode', this)"><i class="bi bi-upc"></i> Generate</button>
                                 </div>
                                 <div class="form-text" id="dbBarcodeHelp">Leave empty to create one automatically.</div>
+                                <div id="dbBarcodeScanWrap" class="mt-2" hidden>
+                                    <div id="dbBarcodeReader" class="db-reader"></div>
+                                    <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
+                                        <small id="dbBarcodeScanStatus" class="me-auto" role="status" aria-live="polite"></small>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary" id="dbBarcodeSwitch" hidden onclick="dbFieldScanner.switchCamera()"><i class="bi bi-arrow-repeat"></i> Switch camera</button>
+                                        <button type="button" class="btn btn-sm btn-outline-secondary" onclick="dbStopBarcodeScan()">Close camera</button>
+                                    </div>
+                                </div>
                             </div>
                             <div class="col-md-6" id="dbOpeningWrap">
                                 <label class="form-label" for="dbOpening">Opening stock (units)</label>
@@ -429,6 +470,34 @@ $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
                         <button type="submit" class="btn btn-primary" id="dbSave"><i class="bi bi-check-lg"></i> Save</button>
                     </div>
                 </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- Scan a product with the camera: existing product -> add stock, new barcode -> Add Product -->
+    <div class="modal fade" id="dbScanModal" tabindex="-1" aria-labelledby="dbScanTitle" aria-hidden="true">
+        <div class="modal-dialog">
+            <div class="modal-content">
+                <div class="modal-header">
+                    <h5 class="modal-title" id="dbScanTitle"><i class="bi bi-upc-scan"></i> Scan Product</h5>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="small text-muted mb-2">Point the camera at the product's barcode or QR code. A product already in the system opens <strong>Add stock</strong>; a new barcode opens <strong>Add Product</strong> with the barcode filled in.</p>
+                    <div id="dbScanReader" class="db-reader"></div>
+                    <div id="dbScanStatus" class="small mt-2" role="status" aria-live="polite"></div>
+                    <div class="d-flex flex-wrap gap-2 mt-2">
+                        <button type="button" class="btn btn-sm btn-outline-secondary" id="dbScanSwitch" hidden onclick="dbModalScanner.switchCamera()"><i class="bi bi-arrow-repeat"></i> Switch camera</button>
+                        <label class="btn btn-sm btn-outline-secondary mb-0">
+                            <i class="bi bi-image"></i> Scan from a photo
+                            <input type="file" id="dbScanPhoto" accept="image/*" capture="environment" hidden>
+                        </label>
+                    </div>
+                    <form class="input-group input-group-sm mt-3" id="dbScanTypeForm">
+                        <input type="text" class="form-control" id="dbScanTyped" maxlength="100" autocomplete="off" placeholder="…or type / use a USB scanner" aria-label="Barcode">
+                        <button type="submit" class="btn btn-outline-primary">Look up</button>
+                    </form>
+                </div>
             </div>
         </div>
     </div>
@@ -515,6 +584,8 @@ $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
 
     <?php include 'includes/chatbot.php'; ?>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="js/vendor/html5-qrcode.min.js"></script>
+    <script src="js/pos-scanner.js?v=4"></script>
     <script>
     (function () {
         const productModal = () => bootstrap.Modal.getOrCreateInstance(document.getElementById('dbProductModal'));
@@ -543,7 +614,7 @@ $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
             $('dbNewCategory').value = '';
             $('dbSupplier').value = p ? p.supplier_id : '';
             $('dbBarcode').value = p ? p.barcode : '';
-            $('dbBarcodeHelp').textContent = p ? 'Change only if the product label changes.' : 'Leave empty to create one automatically.';
+            $('dbBarcodeHelp').textContent = p ? 'Change only if the product label changes.' : 'Leave empty to create one automatically.'; $('dbBarcodeHelp').classList.remove('text-danger');
             $('dbReorder').value = p ? p.reorder_level : 10;
             $('dbOpeningWrap').hidden = !!p;
             $('dbOpening').disabled = !!p;
@@ -642,6 +713,125 @@ $h = fn($v) => htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8');
             $('dbBulkForm').submit();
         };
         if (!document.querySelector('.db-archived-check')) { $('dbSelectAll').hidden = true; }
+
+        // ── Camera scanning ──
+        function statusSetter(el) {
+            return (message, type) => {
+                el.className = (el.id === 'dbScanStatus' ? 'small mt-2 ' : 'me-auto ') +
+                    ({ success: 'text-success', danger: 'text-danger', warning: 'text-warning' }[type] || 'text-muted');
+                el.textContent = message;
+            };
+        }
+        // Product QR codes made by this system hold JSON with the barcode or id; anything else is the code itself.
+        function codeFromScan(text) {
+            try {
+                const data = JSON.parse(text);
+                if (data && typeof data === 'object') return String(data.barcode || data.sku || data.code || data.id || text).trim();
+            } catch (e) { /* plain barcode */ }
+            return String(text).trim();
+        }
+        async function lookUp(code) {
+            const r = await fetch('database.php?lookup_barcode=' + encodeURIComponent(code), { credentials: 'same-origin' });
+            if (!r.ok) throw new Error('HTTP ' + r.status);
+            return r.json();
+        }
+
+        // 1) "Scan Product": find the product, or start adding a new one
+        const scanStatus = statusSetter($('dbScanStatus'));
+        const dbModalScanner = window.dbModalScanner = window.POSScanner
+            ? new POSScanner('dbScanReader', { onDecode: (t) => handleScanned(t), onStatus: scanStatus }) : null;
+        let afterScan = null;
+        window.dbOpenScanner = function () {
+            $('dbScanTyped').value = '';
+            scanStatus('', 'muted');
+            bootstrap.Modal.getOrCreateInstance($('dbScanModal')).show();
+        };
+        $('dbScanModal').addEventListener('shown.bs.modal', async () => {
+            if (!dbModalScanner) { scanStatus('The scanner could not load. Type the barcode instead.', 'warning'); return; }
+            await dbModalScanner.start();
+            $('dbScanSwitch').hidden = !dbModalScanner.canSwitch();
+        });
+        $('dbScanModal').addEventListener('hidden.bs.modal', () => {
+            if (dbModalScanner) dbModalScanner.stop();
+            const next = afterScan;
+            afterScan = null;
+            if (next) next();
+        });
+        async function handleScanned(text) {
+            const code = codeFromScan(text);
+            if (!code) { if (dbModalScanner) dbModalScanner.resume(); return; }
+            scanStatus('Read ' + code + ' — looking it up…', 'muted');
+            let result;
+            try {
+                result = await lookUp(code);
+            } catch (e) {
+                scanStatus('Could not look up ' + code + '. Check the connection and try again.', 'danger');
+                setTimeout(() => dbModalScanner && dbModalScanner.resume(), 1500);
+                return;
+            }
+            if (result.found && !result.product.is_active) {
+                scanStatus('"' + result.product.product_name + '" has this barcode but is archived. Restore it before adding stock.', 'warning');
+                afterScan = () => dbOpenProductForm(result.product);
+                setTimeout(() => bootstrap.Modal.getOrCreateInstance($('dbScanModal')).hide(), 1800);
+                return;
+            }
+            afterScan = result.found
+                ? () => openStock(result.product)
+                : () => {
+                    dbOpenProductForm(null);
+                    $('dbBarcode').value = code;
+                    $('dbBarcodeHelp').textContent = 'Scanned from the product. Now fill in the name and prices.';
+                    setTimeout(() => $('dbName').focus(), 300);
+                };
+            bootstrap.Modal.getOrCreateInstance($('dbScanModal')).hide();
+        }
+        $('dbScanTypeForm').addEventListener('submit', (e) => {
+            e.preventDefault();
+            const v = $('dbScanTyped').value.trim();
+            if (v) handleScanned(v);
+        });
+        $('dbScanPhoto').addEventListener('change', async function () {
+            const file = this.files && this.files[0];
+            this.value = '';
+            if (!file || !window.POSScanner) return;
+            scanStatus('Reading the photo…', 'muted');
+            try {
+                handleScanned(await POSScanner.scanFile(file));
+            } catch (e) {
+                scanStatus('No barcode or QR code found in that photo. Try a sharper, closer picture.', 'warning');
+            }
+        });
+
+        // 2) Camera button next to the Barcode box in the Add/Edit form
+        const fieldStatus = statusSetter($('dbBarcodeScanStatus'));
+        const dbFieldScanner = window.dbFieldScanner = window.POSScanner
+            ? new POSScanner('dbBarcodeReader', { onDecode: (t) => fillBarcode(t), onStatus: fieldStatus }) : null;
+        window.dbScanIntoBarcode = async function () {
+            if (!dbFieldScanner) { alert('The scanner could not load. Type the barcode instead.'); return; }
+            $('dbBarcodeScanWrap').hidden = false;
+            await dbFieldScanner.start();
+            $('dbBarcodeSwitch').hidden = !dbFieldScanner.canSwitch();
+        };
+        window.dbStopBarcodeScan = function () {
+            if (dbFieldScanner) dbFieldScanner.stop();
+            $('dbBarcodeScanWrap').hidden = true;
+        };
+        async function fillBarcode(text) {
+            const code = codeFromScan(text);
+            $('dbBarcode').value = code;
+            dbStopBarcodeScan();
+            $('dbBarcodeHelp').textContent = 'Scanned: ' + code; $('dbBarcodeHelp').classList.remove('text-danger');
+            try {
+                const result = await lookUp(code);
+                const editingId = $('dbProductId').value;
+                if (result.found && String(result.product.id) !== String(editingId)) {
+                    $('dbBarcodeHelp').classList.add('text-danger');
+                    $('dbBarcodeHelp').textContent = 'Warning: this barcode already belongs to "' + result.product.product_name + '"' +
+                        (result.product.is_active ? '' : ' (archived)') + '. Each product needs its own barcode.';
+                }
+            } catch (e) { /* the save itself still checks for duplicates */ }
+        }
+        $('dbProductModal').addEventListener('hide.bs.modal', dbStopBarcodeScan);
 
         // Open the Add form directly from links such as database.php?new=1
         if (new URLSearchParams(location.search).get('new') === '1') dbOpenProductForm(null);

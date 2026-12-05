@@ -463,7 +463,8 @@ function handleProductManagementPost(PDO $db, FileHandler $fileHandler, RateLimi
         error_log('Product management error: ' . $e->getMessage());
         $message = $e->getMessage();
         if ($e instanceof PDOException) {
-            $message = ($e->getCode() === '23000' && stripos($e->getMessage(), 'barcode') !== false)
+            // 23000 = MySQL/MariaDB duplicate key, 23505 = PostgreSQL unique violation
+            $message = (in_array((string)$e->getCode(), ['23000', '23505'], true) && stripos($e->getMessage(), 'barcode') !== false)
                 ? 'That barcode is already assigned to another product. Enter a unique barcode or press Generate.'
                 : 'The database could not save this change. Please try again.';
         }
