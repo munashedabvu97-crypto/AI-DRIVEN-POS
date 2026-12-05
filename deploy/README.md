@@ -31,6 +31,13 @@ Environment variables:
 | `APP_TIMEZONE` | optional, defaults to `Africa/Harare` |
 | `OPENAI_API_KEY` | only if Business Adviser is used |
 | `BRAVE_SEARCH_API_KEY` | only if live research is used |
+| `DB_PERSISTENT` | optional; `0` stops keeping database connections open between requests |
+| `DB_EMULATE_PREPARES` | optional; `0` uses server-side prepared statements (two round trips per query) |
+
+Speed: each page reuses one database connection, and each web worker keeps it open between
+requests. Every query still crosses the network to Neon, so keep the Render service and the Neon
+project in the same region (Render Oregon ↔ Neon `aws-us-west-2`, or Render Ohio/Virginia ↔ Neon
+`aws-us-east-1`/`us-east-2`).
 
 Never commit the connection string; set it only in Render's Environment tab.
 Pushing to `main` triggers a Render redeploy when auto-deploy is on; otherwise use

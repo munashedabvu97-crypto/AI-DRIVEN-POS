@@ -28,7 +28,21 @@ class PostgreSQLPDO extends PDO
 
     private string $lastTranslatedQuery = '';
 
+    /** @var array<string,string> Translations already worked out in this request. */
+    private static array $translated = [];
+
     public function translate(string $sql): string
+    {
+        if (isset(self::$translated[$sql])) {
+            return self::$translated[$sql];
+        }
+        if (count(self::$translated) > 500) {
+            self::$translated = [];
+        }
+        return self::$translated[$sql] = $this->translateSql($sql);
+    }
+
+    private function translateSql(string $sql): string
     {
         $sql = str_replace('`', '"', $sql);
 

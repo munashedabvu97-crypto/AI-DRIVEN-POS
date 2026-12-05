@@ -118,7 +118,7 @@ function commDb(): PDO
 {
     static $db = null;
     if ($db === null) {
-        $db = (new Database())->getConnection();
+        $db = (new Database())->getConnection('comm'); // own connection: the settings below stay here
         $db->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
         $db->exec("SET time_zone = '" . date('P') . "'");
     }

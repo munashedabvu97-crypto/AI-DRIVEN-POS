@@ -20,7 +20,21 @@ class Database {
     private $password = "";
     public $conn;
 
-    public function getConnection() {
+    /**
+     * Connections already opened in this request, by channel. Pages, the navbar, the sidebar and
+     * the session checks all call (new Database())->getConnection(); opening a fresh database
+     * connection each time (TLS handshake + login, across regions to Neon) made every page slow.
+     */
+    private static $shared = [];
+
+    /**
+     * @param string $channel Callers that change connection settings (fetch mode, time zone) pass
+     *                        their own channel so the change cannot leak into the rest of the app.
+     */
+    public function getConnection(string $channel = 'main') {
+        if (isset(self::$shared[$channel])) {
+            return $this->conn = self::$shared[$channel];
+        }
         $this->conn = null;
 
         try {
@@ -51,13 +65,29 @@ class Database {
                     $dsn .= ";channel_binding=" . $pgOptions['channel_binding'];
                 }
 
-                $this->conn = new PostgreSQLPDO(
-                    $dsn,
-                    $pgUser,
-                    $pgPassword,
-                    [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]
-                );
-                $this->conn->exec("SET TIME ZONE " . $this->conn->quote(APP_TIMEZONE));
+                $options = [
+                    PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                    // One network round trip per query instead of two (prepare, then execute).
+                    PDO::ATTR_EMULATE_PREPARES => getenv('DB_EMULATE_PREPARES') !== '0',
+                ];
+                // Keep the connection open between requests in each web worker, so most page loads
+                // skip the connection setup entirely. DB_PERSISTENT=0 turns this off.
+                $persistent = getenv('DB_PERSISTENT') !== '0';
+                if ($persistent) {
+                    $options[PDO::ATTR_PERSISTENT] = 'pos-' . $channel;
+                }
+                $this->conn = new PostgreSQLPDO($dsn, $pgUser, $pgPassword, $options);
+                try {
+                    // Also checks a kept-open connection still works (Neon closes idle ones).
+                    $this->conn->exec("SET TIME ZONE " . $this->conn->quote(APP_TIMEZONE));
+                } catch (PDOException $stale) {
+                    if (!$persistent) {
+                        throw $stale;
+                    }
+                    unset($options[PDO::ATTR_PERSISTENT]);
+                    $this->conn = new PostgreSQLPDO($dsn, $pgUser, $pgPassword, $options);
+                    $this->conn->exec("SET TIME ZONE " . $this->conn->quote(APP_TIMEZONE));
+                }
             } else {
                 $this->conn = new PDO(
                     "mysql:host=" . $host . ";port=" . $port . ";dbname=" . $db_name . ";charset=utf8mb4",
@@ -74,6 +104,7 @@ class Database {
 
             // Ensure notifications table exists
             $this->initializeNotificationsTable();
+            self::$shared[$channel] = $this->conn;
 
         } catch (PDOException $exception) {
             error_log("Database connection failed: " . $exception->getMessage());
