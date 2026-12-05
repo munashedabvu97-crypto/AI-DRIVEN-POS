@@ -1,52 +1,65 @@
-# Cloud deployment plan
+# Cloud deployment: Render + Neon PostgreSQL
 
-## Important compatibility status
+The POS runs as one Render Docker web service (PHP 8.2 + Apache) backed by a Neon PostgreSQL
+database. The MariaDB data has been migrated to Neon, and the app runs on PostgreSQL in production.
 
-This application is a PHP/MySQL monolith. Neon is PostgreSQL, so the current database layer and SQL are not directly deployable to Neon. There is no one-time dump/import path that is sufficient: MySQL-specific tables, functions, transactions, migrations, and PHP queries must be converted.
+## How PostgreSQL support works
 
-The included Docker and Render configuration is a hosting skeleton for a Render web service. It does not claim that Neon migration is complete.
+- `config/database.php` connects to PostgreSQL whenever `DATABASE_URL` is set (and `DB_DRIVER` is
+  empty, `postgres` or `postgresql`). Otherwise it falls back to the local MySQL/MariaDB settings
+  (`DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`), so XAMPP development still works.
+- `sslmode` and `channel_binding` from the URL are honoured, so Neon's connection string can be
+  pasted as-is.
+- `config/postgresql_compat.php` (`PostgreSQLPDO`) translates the app's MySQL-style SQL at runtime:
+  backticks, `NOW()`, `CURDATE()`, `IFNULL`, `IF()`, `DATE_SUB/DATE_ADD`, `DATE_FORMAT`, `DATE()`,
+  `TIMESTAMPDIFF`, `DATEDIFF`, `INSERT IGNORE`, `LIMIT a, b`, `SHOW TABLES/COLUMNS`, boolean `SUM()`s,
+  MySQL `CREATE TABLE` syntax, and `lastInsertId()`. `LIKE` becomes `ILIKE` so searches stay
+  case-insensitive as they were on MariaDB.
+- Upserts are written per driver (`ON CONFLICT ... DO UPDATE` on PostgreSQL).
+- The database session uses the shop time zone (`APP_TIMEZONE`, default `Africa/Harare`).
 
-## Recommended architecture
+## Render settings
 
-Use one Render Docker web service for the PHP pages and APIs. Do not split the PHP frontend and backend onto Vercel/Render because this codebase is server-rendered PHP with relative API calls and PHP sessions.
+Service: Docker runtime, built from `Dockerfile`, health check `/login.php`.
 
-Use Neon PostgreSQL after the code conversion. Until that conversion exists, use a managed MySQL provider for the app.
+Environment variables:
 
-## Render
+| Key | Value |
+| --- | --- |
+| `DB_DRIVER` | `postgres` |
+| `DATABASE_URL` | Neon connection string, e.g. `postgresql://USER:PASSWORD@HOST-pooler.REGION.aws.neon.tech/neondb?sslmode=require&channel_binding=require` |
+| `APP_TIMEZONE` | optional, defaults to `Africa/Harare` |
+| `OPENAI_API_KEY` | only if Business Adviser is used |
+| `BRAVE_SEARCH_API_KEY` | only if live research is used |
+| `DB_PERSISTENT` | optional; `0` stops keeping database connections open between requests |
+| `DB_EMULATE_PREPARES` | optional; `0` uses server-side prepared statements (two round trips per query) |
 
-1. Push this workspace to a Git repository.
-2. In Render, create a Blueprint from `render.yaml`, or create a Docker Web Service pointing to this repository.
-3. Set the database and secret environment variables.
-4. Attach a persistent disk if permanent local uploads, communication media, or catalogue cache are required.
-5. Mount it outside the container and adapt file paths before production use.
+Speed: each page reuses one database connection, and each web worker keeps it open between
+requests. Every query still crosses the network to Neon, so keep the Render service and the Neon
+project in the same region (Render Oregon ↔ Neon `aws-us-west-2`, or Render Ohio/Virginia ↔ Neon
+`aws-us-east-1`/`us-east-2`).
 
-Render Docker port binding defaults to port 80, as provided by Apache.
+Never commit the connection string; set it only in Render's Environment tab.
+Pushing to `main` triggers a Render redeploy when auto-deploy is on; otherwise use
+**Manual Deploy → Deploy latest commit**.
 
-## Required environment variables
+## Migration scripts (already run; keep for re-use)
 
-- `DB_HOST`
-- `DB_PORT`
-- `DB_NAME`
-- `DB_USER`
-- `DB_PASSWORD`
-- `OPENAI_API_KEY` if Business Adviser is used
-- `BRAVE_SEARCH_API_KEY` if live research is used
+Run from a machine with Python 3, `pip install "psycopg[binary]" mysql-connector-python`, and
+`DATABASE_URL` exported:
 
-For Neon after conversion, use `DATABASE_URL` or Neon's PostgreSQL host/user/database credentials. Add SSL mode as required by Neon.
+- `migrate_mysql_dump_to_neon.py` copies every table from local MariaDB database
+  `inventory_db_migration_source` to Neon. **It drops and recreates each table in Neon**, so running
+  it again erases anything entered on the live site since the last migration. Back up Neon first.
+- `create_neon_additional_schema.py` creates the tables that only exist through PHP migrations
+  (communication centre, invoices, customers, marketplace listings and others).
+- `repair_neon_schema.py` fixes keys, defaults and sequences after a migration.
+- `check_neon.py` lists Neon tables with row counts (read-only).
+- `reset_admin_password.py` resets the admin password.
 
-## Neon conversion work still required
+## Persistent files
 
-1. Convert MariaDB/MySQL DDL to PostgreSQL.
-2. Replace `ENUM`, `AUTO_INCREMENT`, backticks, `LAST_INSERT_ID()`, `ON DUPLICATE KEY`, `INSERT IGNORE`, `IFNULL`, `NOW()`, `CURDATE()`, `DATE_SUB`, `DATE_FORMAT`, `SHOW TABLES/COLUMNS`, and MySQL-specific information-schema queries.
-3. Replace transactions and locking where generated MySQL SQL differs.
-4. Add a PostgreSQL PDO DSN path and convert all PDO compatibility assumptions.
-5. Run migrations against a disposable Neon branch or database.
-6. Validate every feature; automated smoke tests alone are insufficient.
-
-## Persistent data
-
-Render containers are ephemeral. Product uploads in `uploads/` and communication media in `storage/communication/` require persistent object storage or a mounted Render disk. `/tmp` is not durable.
-
-## Vercel
-
-Vercel is not the best deployment target for this PHP monolith. Host the complete app on Render. Vercel may be used only later for a separately rewritten static or framework frontend.
+Render containers are ephemeral. Product uploads in `uploads/`, communication media in
+`storage/communication/`, and the catalogue cache are lost on every deploy unless a Render
+persistent disk is mounted (paid plans) or the files are moved to object storage. Database data in
+Neon is not affected.

@@ -304,6 +304,20 @@ $extra_head = '<style>
 .invoice-item-row > * { min-width: 0; }
 .invoice-item-label { font-weight: 600; color: var(--text-primary); font-size: 0.875rem; }
 .invoice-item-label small { display:block; color:var(--text-muted); font-weight:400; }
+/* Phones: the fixed columns are wider than the card, which squeezed the product name to one letter
+   per line. Name on its own line; price, quantity, total and remove underneath. */
+@media (max-width: 575.98px) {
+    .invoice-item-row {
+        grid-template-columns: auto minmax(110px, 1fr) auto 36px;
+        grid-template-areas: "name name name name" "price qty total remove";
+        row-gap: 0.4rem;
+    }
+    .invoice-item-row > :nth-child(1) { grid-area: name; }
+    .invoice-item-row > :nth-child(2) { grid-area: price; }
+    .invoice-item-row > :nth-child(3) { grid-area: qty; }
+    .invoice-item-row > :nth-child(4) { grid-area: total; }
+    .invoice-item-row > :nth-child(5) { grid-area: remove; }
+}
 
 /* Totals panel */
 .totals-row { display: flex; justify-content: space-between; padding: 0.4rem 0; font-size: 0.9rem; color: var(--text-secondary); }
@@ -660,7 +674,7 @@ include 'includes/head.php';
             return `
             <div class="invoice-item-row">
                 <div class="invoice-item-label">
-                    ${item.name}
+                    ${String(item.name ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]))}
                     <small>${isLow
                         ? '<span style="color:var(--accent-rose);"><i class="bi bi-exclamation-triangle"></i> low stock</span>'
                         : `<span style="color:var(--text-muted);">Stock: ${item.stock}</span>`}

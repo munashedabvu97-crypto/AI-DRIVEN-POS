@@ -106,7 +106,7 @@ class NotificationAPI {
                 SELECT COUNT(*) 
                 FROM notifications 
                 WHERE (user_id = ? OR user_id IS NULL) 
-                AND is_read = FALSE
+                AND is_read = 0
             ");
             $stmt->execute([$this->user_id]);
             $count = (int)$stmt->fetchColumn();
@@ -129,7 +129,7 @@ class NotificationAPI {
         try {
             $stmt = $this->db->prepare("
                 UPDATE notifications 
-                SET is_read = TRUE 
+                SET is_read = 1 
                 WHERE id = ? AND (user_id = ? OR user_id IS NULL)
             ");
             $success = $stmt->execute([$notification_id, $this->user_id]);
@@ -150,8 +150,8 @@ class NotificationAPI {
         try {
             $stmt = $this->db->prepare("
                 UPDATE notifications 
-                SET is_read = TRUE 
-                WHERE (user_id = ? OR user_id IS NULL) AND is_read = FALSE
+                SET is_read = 1 
+                WHERE (user_id = ? OR user_id IS NULL) AND is_read = 0
             ");
             $stmt->execute([$this->user_id]);
             $affected_rows = $stmt->rowCount();
@@ -171,12 +171,11 @@ class NotificationAPI {
                 FROM products p 
                 WHERE p.is_active = 1
                 AND p.stock_quantity <= p.reorder_level 
-                AND p.id NOT IN (
-                    SELECT CAST(SUBSTRING_INDEX(SUBSTRING_INDEX(message, 'ID: ', -1), ')', 1) AS UNSIGNED)
-                    FROM notifications 
-                    WHERE type = 'low_stock' 
-                    AND created_at > DATE_SUB(NOW(), INTERVAL 24 HOUR)
-                    AND message LIKE CONCAT('%ID: ', p.id, ')%')
+                AND NOT EXISTS (
+                    SELECT 1 FROM notifications n
+                    WHERE n.type = 'low_stock'
+                    AND n.created_at > DATE_SUB(NOW(), INTERVAL 24 HOUR)
+                    AND n.message LIKE CONCAT('%(ID: ', p.id, ')%')
                 )
                 LIMIT 20
             ");

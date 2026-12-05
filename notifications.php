@@ -41,7 +41,7 @@ try {
     $stmt = $db->prepare("
         SELECT COUNT(*) FROM notifications 
         WHERE (user_id = ? OR user_id IS NULL) 
-        AND is_read = FALSE
+        AND is_read = 0
     ");
     $stmt->execute([$_SESSION['user_id']]);
     $unread_count = (int)$stmt->fetchColumn();

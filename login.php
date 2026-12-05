@@ -1,7 +1,10 @@
 <?php
+define('POS_PUBLIC_PAGE', true); // sign-in page may appear in search results (config/session.php)
 require_once 'config/database.php';
 require_once 'config/session.php';
 require_once 'config/rate_limiter.php';
+require_once 'includes/seo.php';
+seoRobotsHeader(true);
 
 if (isLoggedIn()) {
     header("Location: " . (($_SESSION['role'] ?? '') === 'cashier' ? 'create_invoice.php' : 'dashboard.php'));
@@ -54,6 +57,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                         } catch (PDOException $e) {
                             // column not created yet: nothing to enforce
                         }
+                        $_SESSION['account_checked_at'] = time();
                         $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
                         $rateLimiter->resetLimit('login');
 
@@ -95,9 +99,23 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Sign In — Classic POS</title>
-    <meta name="description" content="Sign in to your private Classic POS account.">
-    <meta name="robots" content="noindex, nofollow, noarchive, nosnippet">
+    <title>Sign In — Classic POS | AI-Driven Point of Sale &amp; Inventory</title>
+    <meta name="theme-color" content="#4f46e5">
+    <?php seoHeadTags([
+        'title' => 'Classic POS — AI-Driven Point of Sale & Inventory',
+        'description' => 'AI-driven point of sale for retail shops: barcode and QR checkout, inventory alerts, invoices, sales reports and forecasting. Staff sign in here.',
+        'path' => 'login.php',
+        'index' => true,
+        'json_ld' => [[
+            '@context' => 'https://schema.org',
+            '@type' => 'WebApplication',
+            'name' => 'Classic POS',
+            'url' => seoUrl('login.php'),
+            'applicationCategory' => 'BusinessApplication',
+            'operatingSystem' => 'Any (web browser, PC and phone)',
+            'description' => 'AI-driven point of sale with barcode and QR scanning, inventory management, invoicing, reports and sales forecasting.',
+        ]],
+    ]); ?>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.0/font/bootstrap-icons.css">
@@ -604,135 +622,124 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         </div>
     </div>
 
-    <!-- Three.js -->
-    <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
     <script>
-    // ── 3D Particle Network ───────────────────────────────────────────────
-    (function() {
-        const canvas  = document.getElementById('bg-canvas');
-        const scene   = new THREE.Scene();
-        const camera  = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
-        const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true });
-        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-        renderer.setSize(window.innerWidth, window.innerHeight);
-        renderer.setClearColor(0x000000, 0);
+    // ── Particle network background ──────────────────────────────────────
+    // Drawn on a plain 2D canvas: a WebGL background vanished whenever the browser reclaimed the
+    // graphics context (many tabs, GPU reset, tab in the background) and never came back.
+    (function () {
+        const canvas = document.getElementById('bg-canvas');
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
 
-        camera.position.z = 80;
+        const COUNT = 200, CONNECT_DIST = 30, CAMERA_Z = 80, FOV = 60 * Math.PI / 180;
+        const COLORS = ['99,102,242', '6,181,212', '138,92,245']; // indigo, cyan, violet
+        const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-        // Particles
-        const PARTICLE_COUNT = 200;
-        const positions = new Float32Array(PARTICLE_COUNT * 3);
-        const colors    = new Float32Array(PARTICLE_COUNT * 3);
-        const speeds    = [];
-        const palettes  = [
-            [0.39, 0.40, 0.95],  // indigo
-            [0.024, 0.71, 0.83], // cyan
-            [0.54, 0.36, 0.96],  // violet
-        ];
-
-        for (let i = 0; i < PARTICLE_COUNT; i++) {
-            positions[i*3]   = (Math.random()-0.5) * 160;
-            positions[i*3+1] = (Math.random()-0.5) * 120;
-            positions[i*3+2] = (Math.random()-0.5) * 80;
-            speeds.push({
-                x: (Math.random()-0.5) * 0.04,
-                y: (Math.random()-0.5) * 0.04,
-                z: (Math.random()-0.5) * 0.02,
+        const pts = [];
+        for (let i = 0; i < COUNT; i++) {
+            pts.push({
+                x: (Math.random() - 0.5) * 160, y: (Math.random() - 0.5) * 120, z: (Math.random() - 0.5) * 80,
+                vx: (Math.random() - 0.5) * 0.04, vy: (Math.random() - 0.5) * 0.04, vz: (Math.random() - 0.5) * 0.02,
+                color: COLORS[Math.floor(Math.random() * COLORS.length)],
+                sx: 0, sy: 0, scale: 0, visible: false
             });
-            const c = palettes[Math.floor(Math.random() * palettes.length)];
-            colors[i*3]=c[0]; colors[i*3+1]=c[1]; colors[i*3+2]=c[2];
         }
 
-        const geo = new THREE.BufferGeometry();
-        geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-        geo.setAttribute('color',    new THREE.BufferAttribute(colors,    3));
-        const mat = new THREE.PointsMaterial({
-            size: 1.2,
-            vertexColors: true,
-            transparent: true,
-            opacity: 0.7,
-            sizeAttenuation: true,
-        });
-        const particles = new THREE.Points(geo, mat);
-        scene.add(particles);
+        let width = 0, height = 0, focal = 0;
+        function resize() {
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            width = window.innerWidth;
+            height = window.innerHeight;
+            canvas.width = Math.round(width * dpr);
+            canvas.height = Math.round(height * dpr);
+            canvas.style.width = width + 'px';
+            canvas.style.height = height + 'px';
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            focal = (height / 2) / Math.tan(FOV / 2);
+        }
+        resize();
+        window.addEventListener('resize', resize);
 
-        // Lines connecting nearby particles
-        const lineMat = new THREE.LineBasicMaterial({ color: 0x6366f1, transparent: true, opacity: 0.08 });
-        const lineGeo = new THREE.BufferGeometry();
-        const linePositions = new Float32Array(PARTICLE_COUNT * PARTICLE_COUNT * 6);
-        lineGeo.setAttribute('position', new THREE.BufferAttribute(linePositions, 3));
-        const lines = new THREE.LineSegments(lineGeo, lineMat);
-        scene.add(lines);
-
-        // Mouse parallax
-        let mouseX = 0, mouseY = 0;
+        let mouseX = 0, mouseY = 0, camX = 0, camY = 0, angle = 0;
         document.addEventListener('mousemove', e => {
-            mouseX = (e.clientX / window.innerWidth  - 0.5) * 0.5;
+            mouseX = (e.clientX / window.innerWidth - 0.5) * 0.5;
             mouseY = (e.clientY / window.innerHeight - 0.5) * 0.5;
         });
 
-        // Resize
-        window.addEventListener('resize', () => {
-            camera.aspect = window.innerWidth / window.innerHeight;
-            camera.updateProjectionMatrix();
-            renderer.setSize(window.innerWidth, window.innerHeight);
-        });
+        function project(p) {
+            // Slow turn of the whole cloud around the vertical axis, then a perspective camera
+            // that drifts with the mouse and keeps looking at the centre.
+            const cos = Math.cos(angle), sin = Math.sin(angle);
+            const x = p.x * cos + p.z * sin;
+            const z = -p.x * sin + p.z * cos;
+            const yawCam = Math.atan2(camX, CAMERA_Z), pitchCam = Math.atan2(camY, CAMERA_Z);
+            let dx = x - camX, dy = p.y - camY, dz = z - CAMERA_Z;
+            const cy = Math.cos(-yawCam), sy = Math.sin(-yawCam);
+            [dx, dz] = [dx * cy + dz * sy, -dx * sy + dz * cy];
+            const cp = Math.cos(-pitchCam), sp = Math.sin(-pitchCam);
+            [dy, dz] = [dy * cp - dz * sp, dy * sp + dz * cp];
+            const depth = -dz;
+            p.visible = depth > 0.1;
+            if (!p.visible) return;
+            p.scale = focal / depth;
+            p.sx = width / 2 + dx * p.scale;
+            p.sy = height / 2 - dy * p.scale;
+        }
 
-        // Animate
-        let lineIdx = 0;
-        const CONNECT_DIST = 30;
-        let frame = 0;
+        function draw() {
+            ctx.clearRect(0, 0, width, height);
+            pts.forEach(project);
 
-        function animate() {
-            requestAnimationFrame(animate);
-            frame++;
-
-            // Move particles
-            const pos = geo.attributes.position.array;
-            for (let i = 0; i < PARTICLE_COUNT; i++) {
-                pos[i*3]   += speeds[i].x;
-                pos[i*3+1] += speeds[i].y;
-                pos[i*3+2] += speeds[i].z;
-                if (Math.abs(pos[i*3])   > 80)  speeds[i].x *= -1;
-                if (Math.abs(pos[i*3+1]) > 60)  speeds[i].y *= -1;
-                if (Math.abs(pos[i*3+2]) > 40)  speeds[i].z *= -1;
-            }
-            geo.attributes.position.needsUpdate = true;
-
-            // Update lines every 3 frames for performance
-            if (frame % 3 === 0) {
-                lineIdx = 0;
-                for (let i = 0; i < PARTICLE_COUNT; i++) {
-                    for (let j = i+1; j < PARTICLE_COUNT; j++) {
-                        const dx = pos[i*3]   - pos[j*3];
-                        const dy = pos[i*3+1] - pos[j*3+1];
-                        const dz = pos[i*3+2] - pos[j*3+2];
-                        const d  = Math.sqrt(dx*dx + dy*dy + dz*dz);
-                        if (d < CONNECT_DIST) {
-                            linePositions[lineIdx++] = pos[i*3];
-                            linePositions[lineIdx++] = pos[i*3+1];
-                            linePositions[lineIdx++] = pos[i*3+2];
-                            linePositions[lineIdx++] = pos[j*3];
-                            linePositions[lineIdx++] = pos[j*3+1];
-                            linePositions[lineIdx++] = pos[j*3+2];
-                        }
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = 'rgba(99,102,241,0.12)';
+            for (let i = 0; i < COUNT; i++) {
+                const a = pts[i];
+                if (!a.visible) continue;
+                for (let j = i + 1; j < COUNT; j++) {
+                    const b = pts[j];
+                    if (!b.visible) continue;
+                    const dx = a.x - b.x, dy = a.y - b.y, dz = a.z - b.z;
+                    if (dx * dx + dy * dy + dz * dz < CONNECT_DIST * CONNECT_DIST) {
+                        ctx.beginPath();
+                        ctx.moveTo(a.sx, a.sy);
+                        ctx.lineTo(b.sx, b.sy);
+                        ctx.stroke();
                     }
                 }
-                lineGeo.attributes.position.needsUpdate = true;
-                lineGeo.setDrawRange(0, lineIdx / 3);
             }
-
-            // Camera parallax
-            camera.position.x += (mouseX * 20 - camera.position.x) * 0.04;
-            camera.position.y += (-mouseY * 20 - camera.position.y) * 0.04;
-            camera.lookAt(scene.position);
-
-            // Gentle rotation
-            particles.rotation.y += 0.0005;
-
-            renderer.render(scene, camera);
+            for (const p of pts) {
+                if (!p.visible) continue;
+                const size = Math.max(1, 1.2 * p.scale * Math.tan(FOV / 2)); // same sizing as the old WebGL points
+                ctx.fillStyle = 'rgba(' + p.color + ',0.6)';
+                ctx.fillRect(p.sx - size / 2, p.sy - size / 2, size, size);
+            }
         }
-        animate();
+
+        function step() {
+            for (const p of pts) {
+                p.x += p.vx; p.y += p.vy; p.z += p.vz;
+                if (Math.abs(p.x) > 80) p.vx *= -1;
+                if (Math.abs(p.y) > 60) p.vy *= -1;
+                if (Math.abs(p.z) > 40) p.vz *= -1;
+            }
+            camX += (mouseX * 20 - camX) * 0.04;
+            camY += (-mouseY * 20 - camY) * 0.04;
+            angle += 0.0005;
+        }
+
+        function animate() {
+            step();
+            draw();
+            requestAnimationFrame(animate);
+        }
+        if (reduceMotion) {
+            draw();
+            window.addEventListener('resize', draw);
+        } else {
+            requestAnimationFrame(animate);
+        }
+        // If the browser ever discards the canvas, the next frame simply draws it again.
+        canvas.addEventListener('contextrestored', draw);
     })();
 
     // ── Password toggle ───────────────────────────────────────────────────

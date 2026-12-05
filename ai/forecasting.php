@@ -288,16 +288,16 @@ class AdvancedForecasting {
                           :depletion, :reorder, :trend_dir, :trend_str, :volatility, 
                           :confidence, :risk, :pattern, :rev_weekly, :rev_monthly, 
                           :frequency, :zero_days, :updated)
-                  ON DUPLICATE KEY UPDATE 
-                  avg_daily_sales = :avg_daily, avg_sales_active_days = :avg_active,
-                  forecast_weekly = :weekly, forecast_monthly = :monthly, 
-                  forecast_quarterly = :quarterly, predicted_depletion_days = :depletion,
-                  reorder_suggestion = :reorder, trend_direction = :trend_dir,
-                  trend_strength = :trend_str, volatility = :volatility,
-                  confidence_range = :confidence, risk_level = :risk,
-                  demand_pattern = :pattern, revenue_forecast_weekly = :rev_weekly,
-                  revenue_forecast_monthly = :rev_monthly, sales_frequency = :frequency,
-                  zero_sales_days = :zero_days, last_updated = :updated";
+                  ON CONFLICT (product_id) DO UPDATE SET
+                  avg_daily_sales = EXCLUDED.avg_daily_sales, avg_sales_active_days = EXCLUDED.avg_sales_active_days,
+                  forecast_weekly = EXCLUDED.forecast_weekly, forecast_monthly = EXCLUDED.forecast_monthly,
+                  forecast_quarterly = EXCLUDED.forecast_quarterly, predicted_depletion_days = EXCLUDED.predicted_depletion_days,
+                  reorder_suggestion = EXCLUDED.reorder_suggestion, trend_direction = EXCLUDED.trend_direction,
+                  trend_strength = EXCLUDED.trend_strength, volatility = EXCLUDED.volatility,
+                  confidence_range = EXCLUDED.confidence_range, risk_level = EXCLUDED.risk_level,
+                  demand_pattern = EXCLUDED.demand_pattern, revenue_forecast_weekly = EXCLUDED.revenue_forecast_weekly,
+                  revenue_forecast_monthly = EXCLUDED.revenue_forecast_monthly, sales_frequency = EXCLUDED.sales_frequency,
+                  zero_sales_days = EXCLUDED.zero_sales_days, last_updated = EXCLUDED.last_updated";
         
         $stmt = $this->db->prepare($query);
         $stmt->execute([

@@ -27,17 +27,7 @@ function productHasHistory(PDO $db, int $productId): bool
         }
     }
 
-    $foreignKeys = $db->prepare(
-        'SELECT TABLE_NAME, COLUMN_NAME
-         FROM information_schema.KEY_COLUMN_USAGE
-         WHERE TABLE_SCHEMA = DATABASE()
-           AND REFERENCED_TABLE_NAME = ?
-           AND REFERENCED_COLUMN_NAME = ?'
-    );
-    $foreignKeys->execute(['products', 'id']);
-    foreach ($foreignKeys->fetchAll(PDO::FETCH_ASSOC) as $foreignKey) {
-        $table = $foreignKey['TABLE_NAME'];
-        $column = $foreignKey['COLUMN_NAME'];
+    foreach (dbForeignKeysTo($db, 'products', 'id') as [$table, $column]) {
         if (preg_match('/^[A-Za-z0-9_]+$/', $table) && preg_match('/^[A-Za-z0-9_]+$/', $column)) {
             $existingReferences[$table . '.' . $column] = [$table, $column];
         }

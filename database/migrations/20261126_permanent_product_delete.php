@@ -20,9 +20,12 @@ $tables = ['sale_items', 'sales', 'invoice_items', 'purchase_order_items', 'stoc
 
 try {
     $db = (new Database())->getConnection();
+    $pg = $db->getAttribute(PDO::ATTR_DRIVER_NAME) === 'pgsql';
     foreach ($tables as $table) {
-        $stmt = $db->prepare(
-            'SELECT COLUMN_TYPE, IS_NULLABLE FROM information_schema.COLUMNS
+        $stmt = $db->prepare($pg
+            ? 'SELECT data_type AS "COLUMN_TYPE", is_nullable AS "IS_NULLABLE" FROM information_schema.columns
+               WHERE table_schema = current_schema() AND table_name = ? AND column_name = ?'
+            : 'SELECT COLUMN_TYPE, IS_NULLABLE FROM information_schema.COLUMNS
              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?'
         );
         $stmt->execute([$table, 'product_id']);
@@ -35,7 +38,7 @@ try {
             echo "$table.product_id already allows NULL\n";
             continue;
         }
-        $db->exec("ALTER TABLE `$table` MODIFY `product_id` {$col['COLUMN_TYPE']} NULL");
+        dbAllowNull($db, $table, 'product_id', $col['COLUMN_TYPE']);
         echo "$table.product_id now allows NULL\n";
     }
     echo "Done.\n";

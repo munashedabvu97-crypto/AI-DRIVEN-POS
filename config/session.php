@@ -1,5 +1,9 @@
 <?php
-header('X-Robots-Tag: noindex, nofollow, noarchive, nosnippet');
+// Staff pages stay out of search engines. Public pages (catalogue, sign-in, catalogue photos) define
+// POS_PUBLIC_PAGE before including this file and send their own robots rules (see includes/seo.php).
+if (!defined('POS_PUBLIC_PAGE')) {
+    header('X-Robots-Tag: noindex, nofollow, noarchive, nosnippet');
+}
 require_once __DIR__ . '/stock_status.php';
 
 if (session_status() !== PHP_SESSION_ACTIVE) {
@@ -7,7 +11,7 @@ if (session_status() !== PHP_SESSION_ACTIVE) {
     ini_set('session.use_only_cookies', '1');
     session_set_cookie_params([
         'httponly' => true,
-        'secure' => !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off',
+        'secure' => (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https'),
         'samesite' => 'Lax',
         'path' => '/',
     ]);
@@ -242,11 +246,11 @@ function autoCheckLowStock() {
                 FROM products p 
                 LEFT JOIN categories c ON p.category_id = c.id 
                 WHERE p.stock_quantity <= p.reorder_level 
-                AND p.id NOT IN (
-                    SELECT SUBSTRING_INDEX(SUBSTRING_INDEX(message, 'ID: ', -1), ' ', 1) 
-                    FROM notifications 
-                    WHERE type = 'low_stock' 
-                    AND created_at > DATE_SUB(NOW(), INTERVAL 2 HOUR)
+                AND NOT EXISTS (
+                    SELECT 1 FROM notifications n
+                    WHERE n.type = 'low_stock'
+                    AND n.created_at > DATE_SUB(NOW(), INTERVAL 2 HOUR)
+                    AND n.message LIKE CONCAT('%(ID: ', p.id, ')%')
                 )
                 LIMIT 5
             ");

@@ -14,9 +14,10 @@ require_once __DIR__ . '/../../config/database.php';
 
 try {
     $db = (new Database())->getConnection();
+    // information_schema works on MySQL/MariaDB and PostgreSQL (DATABASE() is translated for PostgreSQL)
     $exists = $db->query(
-        "SELECT COUNT(*) FROM information_schema.COLUMNS
-         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'business_adviser_profile' AND COLUMN_NAME = 'figures_since'"
+        "SELECT COUNT(*) FROM information_schema.columns
+         WHERE table_schema = DATABASE() AND table_name = 'business_adviser_profile' AND column_name = 'figures_since'"
     )->fetchColumn();
     if ((int)$exists > 0) {
         echo "figures_since already exists.\n";

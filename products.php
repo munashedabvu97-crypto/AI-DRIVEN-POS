@@ -769,23 +769,25 @@ $status_tab_url = function (string $status) use ($search_term, $category_filter,
                     <div class="row">
                         <div class="col-md-6">
                             <h6>Camera Scanner</h6>
-                            <video id="qrVideo" width="100%" height="250" style="border: 1px solid #ddd; border-radius: 8px; background: #f8f9fa;"></video>
-                            <div class="mt-2">
+                            <div id="qrReader" style="width: 100%; min-height: 220px; background: #0f172a; border-radius: 8px; overflow: hidden;"></div>
+                            <div class="mt-2 d-flex flex-wrap gap-2">
                                 <button id="startScan" class="btn btn-primary btn-sm">
                                     <i class="bi bi-camera"></i> Start Camera
                                 </button>
                                 <button id="stopScan" class="btn btn-secondary btn-sm" style="display: none;">
                                     <i class="bi bi-stop"></i> Stop Camera
                                 </button>
+                                <button id="switchCamera" class="btn btn-outline-secondary btn-sm" style="display: none;">
+                                    <i class="bi bi-arrow-repeat"></i> Switch camera
+                                </button>
                             </div>
-                            <div id="qrCameraStatus" class="alert alert-info py-2 mt-2 mb-0" role="status">
-                                Start the camera to scan a QR code. Camera access requires HTTPS when using a phone.
+                            <div id="qrCameraStatus" class="alert alert-info py-2 mt-2 mb-0" role="status" aria-live="polite">
+                                Start the camera to scan a product barcode or QR code (PC webcam or phone camera).
                             </div>
                         </div>
                         <div class="col-md-6">
-                            <h6>Upload QR Code Image</h6>
-                            <input type="file" id="qrFileInput" class="form-control mb-3" accept="image/*">
-                            <canvas id="qrCanvas" style="display: none;"></canvas>
+                            <h6>Scan From a Photo</h6>
+                            <input type="file" id="qrFileInput" class="form-control mb-3" accept="image/*" capture="environment">
                             
                             <div class="mt-3">
                                 <h6>Quick Product Search</h6>
@@ -815,7 +817,8 @@ $status_tab_url = function (string $status) use ($search_term, $category_filter,
     <?php include 'includes/chatbot.php'; ?>
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.1/build/qrcode.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+    <script src="js/vendor/html5-qrcode.min.js"></script>
+    <script src="js/pos-scanner.js?v=5"></script>
     <script src="js/chatbot.js?v=<?php echo time(); ?>&cb=<?php echo rand(); ?>"></script>
     <script src="js/export.js?v=<?php echo time(); ?>"></script>
     <script src="js/mobile.js?v=<?php echo time(); ?>"></script>

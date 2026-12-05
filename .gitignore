@@ -1,4 +1,3 @@
-config/database.php
 config/communication.local.php
 .env
 .env.*
@@ -9,3 +8,6 @@ storage/catalogue_cache/**/*
 uploads/*
 !.gitkeep
 .vscode/
+# Shop data and local leftovers (never published)
+backups/**/*.json
+_to_delete/

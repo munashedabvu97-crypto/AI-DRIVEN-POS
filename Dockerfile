@@ -10,7 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY . /var/www/html/
 RUN chown -R www-data:www-data /var/www/html \
     && chmod -R u+rwX,go+rX /var/www/html \
-    && printf 'upload_max_filesize=20M\npost_max_size=24M\nmemory_limit=256M\nmax_execution_time=300\n' > /usr/local/etc/php/conf.d/pos.ini \
+    && printf 'upload_max_filesize=20M\npost_max_size=24M\nmemory_limit=256M\nmax_execution_time=300\ndisplay_errors=Off\nlog_errors=On\n' > /usr/local/etc/php/conf.d/pos.ini \
     && printf '<Directory /var/www/html>\nAllowOverride All\nRequire all granted\n</Directory>\n' > /etc/apache2/conf-available/pos.conf \
     && a2enconf pos
 

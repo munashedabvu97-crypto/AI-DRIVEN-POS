@@ -73,8 +73,10 @@ $withHistory = productsWithHistory($db, array_column($products, 'id'));
 
 // Summary figures
 $summary = $db->query(
-    "SELECT COUNT(*) AS total, SUM(is_active = 1) AS active, SUM(is_active = 0) AS archived,
-            SUM(is_active = 1 AND stock_quantity <= " . STOCK_LOW_THRESHOLD . ") AS low_stock,
+    "SELECT COUNT(*) AS total,
+            SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END) AS active,
+            SUM(CASE WHEN is_active = 0 THEN 1 ELSE 0 END) AS archived,
+            SUM(CASE WHEN is_active = 1 AND stock_quantity <= " . STOCK_LOW_THRESHOLD . " THEN 1 ELSE 0 END) AS low_stock,
             COALESCE(SUM(CASE WHEN is_active = 1 THEN stock_quantity * cost_price END), 0) AS stock_value
      FROM products"
 )->fetch(PDO::FETCH_ASSOC);

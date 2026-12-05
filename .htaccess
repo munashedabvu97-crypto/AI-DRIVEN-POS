@@ -1,18 +1,34 @@
 Options -Indexes
 
-<FilesMatch "(database\.php|\.env|\.sql|\.md|composer\.json|Dockerfile|render\.yaml)$">
+# (config/database.php is protected by the config/ rule below; the root database.php is the
+# admin "Database" page and must stay reachable.)
+<FilesMatch "(\.env|\.sql|\.md|composer\.json|Dockerfile|render\.yaml)$">
   Require all denied
 </FilesMatch>
 
-<DirectoryMatch "/(config|database|docs|includes|logs|storage|tests|screenshot)(/|$)">
-  Require all denied
-</DirectoryMatch>
-
 RewriteEngine On
-RewriteCond %{REQUEST_URI} !^/uploads/ [NC]
-RewriteCond %{REQUEST_URI} /(config|database|docs|includes|logs|storage|tests|screenshot)(/|$) [NC]
+RewriteCond %{REQUEST_URI} /(config|database|deploy|docs|includes|logs|storage|tests|screenshot)(/|$) [NC]
 RewriteRule ^ - [F,L]
+
+# Search engines: robots.txt and sitemap.xml are generated with the site's real https:// address.
+RewriteRule ^robots\.txt$ robots.php [L]
+RewriteRule ^sitemap\.xml$ sitemap.php [L]
 
 RewriteCond %{REQUEST_URI} ^/uploads/ [NC]
 RewriteCond %{HTTP_COOKIE} !PHPSESSID [NC]
 RewriteRule ^ - [F,L]
+
+# Faster repeat visits (page speed is a search ranking signal). Pages themselves are not cached.
+<IfModule mod_expires.c>
+  ExpiresActive On
+  ExpiresByType text/css "access plus 7 days"
+  ExpiresByType application/javascript "access plus 7 days"
+  ExpiresByType text/javascript "access plus 7 days"
+  ExpiresByType image/svg+xml "access plus 30 days"
+  ExpiresByType image/png "access plus 30 days"
+  ExpiresByType image/jpeg "access plus 30 days"
+  ExpiresByType image/webp "access plus 30 days"
+</IfModule>
+<IfModule mod_deflate.c>
+  AddOutputFilterByType DEFLATE text/html text/css text/plain text/xml application/xml application/javascript text/javascript application/json image/svg+xml
+</IfModule>

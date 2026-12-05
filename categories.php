@@ -39,13 +39,7 @@ function deleteSupplierCompletely(PDO $db, int $supplier_id, int $move_to_suppli
                 $error_message = "Choose a different supplier to move the products to.";
             } else {
                 // Every column in the database that points at suppliers.id (products, purchase orders, reorder rules, ...)
-                $refs = $db->query(
-                    "SELECT k.TABLE_NAME AS tbl, k.COLUMN_NAME AS col, c.COLUMN_TYPE AS coltype, c.IS_NULLABLE AS nullable
-                     FROM information_schema.KEY_COLUMN_USAGE k
-                     JOIN information_schema.COLUMNS c
-                       ON c.TABLE_SCHEMA = k.TABLE_SCHEMA AND c.TABLE_NAME = k.TABLE_NAME AND c.COLUMN_NAME = k.COLUMN_NAME
-                     WHERE k.TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_NAME = 'suppliers' AND k.REFERENCED_COLUMN_NAME = 'id'"
-                )->fetchAll(PDO::FETCH_ASSOC);
+                $refs = dbReferencingColumns($db, 'suppliers', 'id'); // MySQL/MariaDB and PostgreSQL
 
                 // Schema changes must happen before the transaction (MySQL commits them on its own).
                 $orderCount = $countRefs("SELECT COUNT(*) FROM purchase_orders WHERE supplier_id = :id");
@@ -61,7 +55,7 @@ function deleteSupplierCompletely(PDO $db, int $supplier_id, int $move_to_suppli
                 foreach ($refs as $ref) {
                     if ($ref['nullable'] === 'NO' && preg_match('/^[A-Za-z0-9_]+$/', $ref['tbl'] . $ref['col'])
                         && $countRefs("SELECT COUNT(*) FROM `{$ref['tbl']}` WHERE `{$ref['col']}` = :id") > 0) {
-                        $db->exec("ALTER TABLE `{$ref['tbl']}` MODIFY `{$ref['col']}` {$ref['coltype']} NULL");
+                        dbAllowNull($db, $ref['tbl'], $ref['col'], $ref['coltype']);
                     }
                 }
 

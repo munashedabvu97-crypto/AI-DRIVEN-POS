@@ -104,7 +104,9 @@ function commBaseUrl(): string
     if ($configured) {
         return rtrim($configured, '/');
     }
-    $https = !empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off';
+    // Render (and other proxies) end HTTPS before Apache and report it in X-Forwarded-Proto.
+    $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+        || strtolower(trim(explode(',', (string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? ''))[0])) === 'https';
     $host = $_SERVER['HTTP_HOST'] ?? 'localhost';
     $dir = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/');
     $dir = preg_replace('#/(api|webhooks)$#', '', $dir);
@@ -116,7 +118,7 @@ function commDb(): PDO
 {
     static $db = null;
     if ($db === null) {
-        $db = (new Database())->getConnection();
+        $db = (new Database())->getConnection('comm'); // own connection: the settings below stay here
         $db->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
         $db->exec("SET time_zone = '" . date('P') . "'");
     }
@@ -212,7 +214,7 @@ function commSaveSetting(string $key, ?string $value, ?int $userId): void
 {
     $stmt = commDb()->prepare(
         'INSERT INTO comm_settings (setting_key, setting_value, updated_by) VALUES (?, ?, ?)
-         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_by = VALUES(updated_by)'
+         ON CONFLICT (setting_key) DO UPDATE SET setting_value = EXCLUDED.setting_value, updated_by = EXCLUDED.updated_by'
     );
     $stmt->execute([$key, $value, $userId]);
     $GLOBALS['__comm_settings_cache'] = null; // re-read on next commSetting()

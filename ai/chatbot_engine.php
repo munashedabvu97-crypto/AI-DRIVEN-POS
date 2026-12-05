@@ -259,8 +259,9 @@ elseif (matchesPattern($user_question, $stock_patterns)) {
                 if ($long) {
                     $score = implode(' + ', array_fill(0, count($long), '(product_name LIKE ?)'));
                     $anyStmt = $db->prepare("SELECT id, product_name, stock_quantity, price, barcode, category_id, reorder_level, ($score) AS hits
-                                             FROM products HAVING hits > 0 ORDER BY hits DESC, is_active DESC, LENGTH(product_name) LIMIT 1");
-                    $anyStmt->execute(array_map(static fn($w) => '%' . $w . '%', $long));
+                                             FROM products WHERE ($score) > 0 ORDER BY hits DESC, is_active DESC, LENGTH(product_name) LIMIT 1");
+                    $likes = array_map(static fn($w) => '%' . $w . '%', $long);
+                    $anyStmt->execute(array_merge($likes, $likes));
                     $found_product = $anyStmt->fetch(PDO::FETCH_ASSOC) ?: false;
                 }
             }

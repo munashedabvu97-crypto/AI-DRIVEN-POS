@@ -224,9 +224,12 @@ function productsWithHistory(PDO $db, array $productIds): array
     }
     $tables = ['sale_items', 'sales', 'invoice_items', 'inventory_logs', 'purchase_order_items', 'reservations',
         'stock_transfer_items', 'product_locations', 'reorder_rules', 'forecast_data', 'forecast_data_advanced'];
-    $fk = $db->query("SELECT TABLE_NAME FROM information_schema.KEY_COLUMN_USAGE
-                      WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_NAME = 'products' AND REFERENCED_COLUMN_NAME = 'id'
-                        AND COLUMN_NAME = 'product_id'")->fetchAll(PDO::FETCH_COLUMN);
+    $fk = [];
+    foreach (dbForeignKeysTo($db, 'products', 'id') as [$fkTable, $fkColumn]) {
+        if ($fkColumn === 'product_id') {
+            $fk[] = $fkTable;
+        }
+    }
     $tables = array_unique(array_merge($tables, $fk));
     $existing = $db->query("SELECT TABLE_NAME FROM information_schema.COLUMNS
                             WHERE TABLE_SCHEMA = DATABASE() AND COLUMN_NAME = 'product_id'")->fetchAll(PDO::FETCH_COLUMN);
@@ -539,7 +542,8 @@ function handleProductManagementPost(PDO $db, FileHandler $fileHandler, RateLimi
         error_log('Product management error: ' . $e->getMessage());
         $message = $e->getMessage();
         if ($e instanceof PDOException) {
-            $message = ($e->getCode() === '23000' && stripos($e->getMessage(), 'barcode') !== false)
+            // 23000 = MySQL/MariaDB duplicate key, 23505 = PostgreSQL unique violation
+            $message = (in_array((string)$e->getCode(), ['23000', '23505'], true) && stripos($e->getMessage(), 'barcode') !== false)
                 ? 'That barcode is already assigned to another product. Enter a unique barcode or press Generate.'
                 : 'The database could not save this change. Please try again.';
         }

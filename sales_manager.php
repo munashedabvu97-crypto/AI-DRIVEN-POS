@@ -42,12 +42,8 @@ $back = function (string $type, string $msg) {
 /** Columns elsewhere in the database that point at a table (other than its own item table). */
 function smReferences(PDO $db, string $table, array $skipTables): array
 {
-    $st = $db->prepare("SELECT k.TABLE_NAME AS tbl, k.COLUMN_NAME AS col, c.COLUMN_TYPE AS coltype, c.IS_NULLABLE AS nullable
-        FROM information_schema.KEY_COLUMN_USAGE k
-        JOIN information_schema.COLUMNS c ON c.TABLE_SCHEMA = k.TABLE_SCHEMA AND c.TABLE_NAME = k.TABLE_NAME AND c.COLUMN_NAME = k.COLUMN_NAME
-        WHERE k.TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_NAME = ?");
-    $st->execute([$table]);
-    return array_values(array_filter($st->fetchAll(PDO::FETCH_ASSOC), fn($r) =>
+    // MySQL/MariaDB and PostgreSQL (config/postgresql_compat.php)
+    return array_values(array_filter(dbReferencingColumns($db, $table, 'id'), fn($r) =>
         !in_array($r['tbl'], $skipTables, true) && preg_match('/^[A-Za-z0-9_]+$/', $r['tbl'] . $r['col'])));
 }
 
@@ -79,7 +75,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'delet
     foreach ($refs as $list) {
         foreach ($list as $r) {
             if ($r['nullable'] === 'NO') {
-                $db->exec("ALTER TABLE `{$r['tbl']}` MODIFY `{$r['col']}` {$r['coltype']} NULL");
+                dbAllowNull($db, $r['tbl'], $r['col'], $r['coltype']);
             }
         }
     }

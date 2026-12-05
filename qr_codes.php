@@ -117,7 +117,8 @@ try {
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.0/font/bootstrap-icons.css">
     <link rel="stylesheet" href="css/style.css">
     <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.1/build/qrcode.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+    <script src="js/vendor/html5-qrcode.min.js"></script>
+    <script src="js/pos-scanner.js?v=5"></script>
     <style>
         .qr-stats-card {
             transition: transform 0.2s;
@@ -344,7 +345,7 @@ try {
                     <div class="row">
                         <div class="col-md-6">
                             <h6 class="mb-3">Camera Scanner</h6>
-                            <video id="qrVideo" width="100%" height="250" playsinline muted style="border: 2px solid #dee2e6; border-radius: 8px; background: #f8f9fa;"></video>
+                            <div id="qrReader" style="width: 100%; min-height: 220px; background: #0f172a; border-radius: 8px; overflow: hidden;"></div>
                             <div class="d-grid gap-2 mt-3">
                                 <button id="startScan" class="btn btn-primary">
                                     <i class="bi bi-camera"></i> Start Camera
@@ -352,15 +353,17 @@ try {
                                 <button id="stopScan" class="btn btn-secondary" style="display: none;">
                                     <i class="bi bi-stop"></i> Stop Camera
                                 </button>
+                                <button id="switchCamera" class="btn btn-outline-secondary" style="display: none;">
+                                    <i class="bi bi-arrow-repeat"></i> Switch camera
+                                </button>
                             </div>
-                            <div id="qrCameraStatus" class="alert alert-info py-2 mt-2 mb-0" role="status">
-                                Start the camera to scan a QR code. Camera access requires HTTPS when using a phone.
+                            <div id="qrCameraStatus" class="alert alert-info py-2 mt-2 mb-0" role="status" aria-live="polite">
+                                Start the camera to scan a product barcode or QR code (PC webcam or phone camera).
                             </div>
                         </div>
                         <div class="col-md-6">
-                            <h6 class="mb-3">Upload QR Image</h6>
-                            <input type="file" id="qrFileInput" class="form-control mb-3" accept="image/*">
-                            <canvas id="qrCanvas" style="display: none;"></canvas>
+                            <h6 class="mb-3">Scan From a Photo</h6>
+                            <input type="file" id="qrFileInput" class="form-control mb-3" accept="image/*" capture="environment">
                             
                             <h6 class="mb-3 mt-4">Manual Search</h6>
                             <input type="text" id="productSearch" class="form-control" placeholder="Search product name or barcode...">

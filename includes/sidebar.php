@@ -98,7 +98,7 @@
                     try {
                         $cc_unread = (int)(new Database())->getConnection()
                             ->query('SELECT COUNT(*) FROM comm_conversations WHERE unread_count > 0')->fetchColumn();
-                    } catch (Throwable $e) {
+                    } catch (Throwable $sidebarErr) {
                         // Communication tables not created yet.
                     }
                 ?>
